@@ -14,14 +14,14 @@ on:
       devicename:
           description: 'Codename Device'
           required: true
-          default: 'ysl'
+          default: 'vince'
       defconfig:
           description: 'defconfig target'
           required: true
       kernelname:
           description: 'Kernel name'
           required: true
-          default: 'NeedAlt'
+          default: 'sleepyR'
       kernelrepo:
           description: 'Kernel source link'
           required: true
@@ -60,7 +60,7 @@ jobs:
 
   Build-Kernel:
     name: "Build kernel"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     needs:
       - Set-repos
     strategy:
