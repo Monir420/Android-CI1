@@ -38,7 +38,7 @@ on:
 jobs:
   Set-repos:
     name: "Configuration CI"
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     outputs:
       repos: ${{ steps.generate-matrix.outputs.repos }}
       builddate: ${{ steps.generate-builddate.outputs.builddate }}
