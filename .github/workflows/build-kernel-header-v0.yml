@@ -111,6 +111,14 @@ jobs:
         run: |
           git clone --recursive --depth=1 -j $(nproc) --branch $KERNELBRANCH $KERNELREPO $KERNELNAME
           
+      - name: "Inspect KSU/SUSFS in source"
+        working-directory: ${{ env.KERNELNAME }}
+        run: |
+          echo "== vince configs =="; ls arch/arm64/configs | grep -i vince || true
+          echo "== kernelsu dirs =="; ls -d drivers/kernelsu drivers/kernelsu* KernelSU* 2>/dev/null || true
+          echo "== ksu/susfs files =="; grep -rIl -E "ksu_|susfs" --include=*.c --include=*.h --include=Makefile --include=Kconfig . | head -60 || true
+          echo "== kernel version =="; head -5 Makefile
+
       - name: "Clone Clang"
         env:
           toolchains: "${{ toJSON(matrix.repos.toolchains) }}"
@@ -207,8 +215,15 @@ jobs:
           F=arch/arm64/configs/${{ env.DEFCONFIG }}
           sed -i '/^CONFIG_KPROBES=/d' $F
           sed -i '/^CONFIG_LOCALVERSION=/d' $F
-          echo 'CONFIG_LOCALVERSION="-SleepyR-KSU"' >> $F
+          echo 'CONFIG_LOCALVERSION="-Sleepy-Reboot-KSU"' >> $F
           printf '%s\n' 'CONFIG_KSU=y' 'CONFIG_KSU_TAMPER_SYSCALL_TABLE=y' '# CONFIG_KPROBES is not set' >> $F
+
+      - name: "Integrate NoMount (built-in)"
+        working-directory: ${{ env.KERNELNAME }}
+        run: |
+          curl -LSs https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh | bash -
+          sed -i '/^CONFIG_NOMOUNT=/d' arch/arm64/configs/${{ env.DEFCONFIG }}
+          echo 'CONFIG_NOMOUNT=y' >> arch/arm64/configs/${{ env.DEFCONFIG }}
 
       - name: "Make defconfig"
         working-directory: ${{ env.KERNELNAME }}
