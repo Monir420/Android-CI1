@@ -4,11 +4,13 @@ env:
   CONFIGURATION: "repos.json"
   OUT_DIR: "${{ github.workspace }}/out"
 
+permissions:
+  contents: write
+
 on:
   watch:
     types: [started]
 
-     
   workflow_dispatch:
     inputs:
       devicename:
@@ -46,7 +48,7 @@ jobs:
       - name: "Checkout"
         uses: actions/checkout@v4
         with:
-          submodules: true 
+          submodules: true
 
       - name: "Generate CI"
         id: generate-matrix
@@ -110,7 +112,7 @@ jobs:
       - name: "Clone kernel source => (${{ env.KERNELREPO }})"
         run: |
           git clone --recursive --depth=1 -j $(nproc) --branch $KERNELBRANCH $KERNELREPO $KERNELNAME
-          
+
       - name: "Inspect KSU/SUSFS in source"
         working-directory: ${{ env.KERNELNAME }}
         run: |
@@ -132,7 +134,7 @@ jobs:
             toolchain_branch=$(echo $toolchains | jq -r ".[$i].branch")
             # From archive
             toolchain_url=$(echo $toolchains | jq -r ".[$i].url")
-            
+
             echo $toolchain_url
             if [ -z "${toolchain_url:-}" ] || [ "$toolchain_url" = "null" ];  then
               git clone --recursive --depth=1 -j $(nproc) --branch $toolchain_branch $toolchain_repo $toolchain_name
@@ -203,7 +205,7 @@ jobs:
             fi
             args="$args $key=$value"
           done < <(jq -r '.externalCommand | to_entries[] | "\(.key)=\(.value)"' <<< "$params")
-        
+
           echo "$args"
           echo "ARCH=$ARCH" >> $GITHUB_OUTPUT
           echo "args=$args" >> $GITHUB_OUTPUT
@@ -218,12 +220,7 @@ jobs:
           echo 'CONFIG_LOCALVERSION="-Sleepy-Reboot-KSU"' >> $F
           printf '%s\n' 'CONFIG_KSU=y' 'CONFIG_KSU_TAMPER_SYSCALL_TABLE=y' '# CONFIG_KPROBES is not set' >> $F
 
-      - name: "Integrate NoMount (built-in)"
-        working-directory: ${{ env.KERNELNAME }}
-        run: |
-          curl -LSs https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh | bash -
-          sed -i '/^CONFIG_NOMOUNT=/d' arch/arm64/configs/${{ env.DEFCONFIG }}
-          echo 'CONFIG_NOMOUNT=y' >> arch/arm64/configs/${{ env.DEFCONFIG }}
+      # NoMount step removed: suspected cause of boot -> fastboot.
 
       - name: "Make defconfig"
         working-directory: ${{ env.KERNELNAME }}
@@ -277,7 +274,10 @@ jobs:
           if [ -e "${{ env.OUT_DIR }}/arch/${{ env.arch }}/boot/Image.gz-dtb" ]; then
             cp -f ${{ env.OUT_DIR }}/arch/${{ env.arch }}/boot/Image.gz-dtb ./AnyKernel3/
           fi
-          
+
+          # KernelSU does not support overlay.d
+          rm -rf ./AnyKernel3/ramdisk/overlay.d
+
           cd AnyKernel3/
           zip -q -r "${{ env.anykernel }}.zip" *
 
