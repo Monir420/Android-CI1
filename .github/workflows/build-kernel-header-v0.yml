@@ -4,13 +4,11 @@ env:
   CONFIGURATION: "repos.json"
   OUT_DIR: "${{ github.workspace }}/out"
 
-permissions:
-  contents: write
-
 on:
   watch:
     types: [started]
 
+     
   workflow_dispatch:
     inputs:
       devicename:
@@ -20,7 +18,6 @@ on:
       defconfig:
           description: 'defconfig target'
           required: true
-          default: 'vince_defconfig'
       kernelname:
           description: 'Kernel name'
           required: true
@@ -49,7 +46,7 @@ jobs:
       - name: "Checkout"
         uses: actions/checkout@v4
         with:
-          submodules: true
+          submodules: true 
 
       - name: "Generate CI"
         id: generate-matrix
@@ -113,7 +110,7 @@ jobs:
       - name: "Clone kernel source => (${{ env.KERNELREPO }})"
         run: |
           git clone --recursive --depth=1 -j $(nproc) --branch $KERNELBRANCH $KERNELREPO $KERNELNAME
-
+          
       - name: "Inspect KSU/SUSFS in source"
         working-directory: ${{ env.KERNELNAME }}
         run: |
@@ -135,7 +132,7 @@ jobs:
             toolchain_branch=$(echo $toolchains | jq -r ".[$i].branch")
             # From archive
             toolchain_url=$(echo $toolchains | jq -r ".[$i].url")
-
+            
             echo $toolchain_url
             if [ -z "${toolchain_url:-}" ] || [ "$toolchain_url" = "null" ];  then
               git clone --recursive --depth=1 -j $(nproc) --branch $toolchain_branch $toolchain_repo $toolchain_name
@@ -206,22 +203,10 @@ jobs:
             fi
             args="$args $key=$value"
           done < <(jq -r '.externalCommand | to_entries[] | "\(.key)=\(.value)"' <<< "$params")
-
+        
           echo "$args"
           echo "ARCH=$ARCH" >> $GITHUB_OUTPUT
           echo "args=$args" >> $GITHUB_OUTPUT
-
-      - name: "Integrate KernelSU (syscall method)"
-        working-directory: ${{ env.KERNELNAME }}
-        run: |
-          curl -LSs "https://raw.githubusercontent.com/manipvlator/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
-          F=arch/arm64/configs/${{ env.DEFCONFIG }}
-          sed -i '/^CONFIG_KPROBES=/d' $F
-          sed -i '/^CONFIG_LOCALVERSION=/d' $F
-          echo 'CONFIG_LOCALVERSION="-Sleepy-Reboot-KSU"' >> $F
-          printf '%s\n' 'CONFIG_KSU=y' 'CONFIG_KSU_TAMPER_SYSCALL_TABLE=y' '# CONFIG_KPROBES is not set' >> $F
-
-      # NoMount step removed: suspected cause of boot -> fastboot.
 
       - name: "Make defconfig"
         working-directory: ${{ env.KERNELNAME }}
@@ -275,10 +260,7 @@ jobs:
           if [ -e "${{ env.OUT_DIR }}/arch/${{ env.arch }}/boot/Image.gz-dtb" ]; then
             cp -f ${{ env.OUT_DIR }}/arch/${{ env.arch }}/boot/Image.gz-dtb ./AnyKernel3/
           fi
-
-          # KernelSU does not support overlay.d
-          rm -rf ./AnyKernel3/ramdisk/overlay.d
-
+          
           cd AnyKernel3/
           zip -q -r "${{ env.anykernel }}.zip" *
 
