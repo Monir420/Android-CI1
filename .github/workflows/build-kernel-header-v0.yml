@@ -20,6 +20,7 @@ on:
       defconfig:
           description: 'defconfig target'
           required: true
+          default: 'vince_defconfig'
       kernelname:
           description: 'Kernel name'
           required: true
