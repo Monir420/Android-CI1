@@ -18,10 +18,11 @@ on:
       defconfig:
           description: 'defconfig target'
           required: true
+          default: 'vince_defconfig'
       kernelname:
           description: 'Kernel name'
           required: true
-          default: 'sleepyR'
+          default: 'Sleepy-Reforge'
       kernelrepo:
           description: 'Kernel source link'
           required: true
@@ -70,6 +71,8 @@ jobs:
         repos: ${{ fromJSON(needs.Set-repos.outputs.repos) }}
     env:
       TZ: Asia/Jakarta
+      KBUILD_BUILD_USER: monirbd
+      KBUILD_BUILD_HOST: telegram
       DEVICE: ${{ github.event.inputs.device }}
 
       WORKSPACE: ${{ github.workspace }}
@@ -225,6 +228,56 @@ jobs:
           sed -i '/^CONFIG_NOMOUNT=/d' arch/arm64/configs/${{ env.DEFCONFIG }}
           echo 'CONFIG_NOMOUNT=y' >> arch/arm64/configs/${{ env.DEFCONFIG }}     
 
+      - name: "Integrate SUSFS (simonpunk kernel-4.9)"
+        working-directory: ${{ env.KERNELNAME }}
+        run: |
+          test -d KernelSU || { echo "KernelSU dir not found"; ls; exit 1; }
+          git clone --depth=1 -b kernel-4.9 https://gitlab.com/simonpunk/susfs4ksu.git "$WORKSPACE/susfs4ksu"
+          S="$WORKSPACE/susfs4ksu/kernel_patches"
+          ls -R "$S" | head -40
+
+          cp -rv "$S"/fs/* fs/
+          cp -rv "$S"/include/linux/* include/linux/
+
+          # KernelSU side
+          cp "$S"/KernelSU/10_enable_susfs_for_ksu.patch KernelSU/
+          (cd KernelSU && patch -p1 --no-backup-if-mismatch < 10_enable_susfs_for_ksu.patch) || true
+
+          # kernel side
+          cp "$S"/50_add_susfs_in_kernel-4.9.patch .
+          patch -p1 --no-backup-if-mismatch < 50_add_susfs_in_kernel-4.9.patch || true
+
+          echo "== rejected hunks =="
+          find . -name '*.rej' | tee /tmp/rej.txt
+          if [ -s /tmp/rej.txt ]; then
+            while read -r f; do echo "---- $f"; cat "$f"; done < /tmp/rej.txt
+            echo "SUSFS patch failed, see rejects above"
+            exit 1
+          fi
+
+          F=arch/arm64/configs/${{ env.DEFCONFIG }}
+          sed -i '/^CONFIG_KSU_SUSFS/d;/^# CONFIG_KSU_SUSFS/d' $F
+          printf '%s\n' \
+            'CONFIG_KSU_SUSFS=y' \
+            'CONFIG_KSU_SUSFS_SUS_PATH=y' \
+            'CONFIG_KSU_SUSFS_SUS_MOUNT=y' \
+            'CONFIG_KSU_SUSFS_SUS_KSTAT=y' \
+            'CONFIG_KSU_SUSFS_SPOOF_UNAME=y' \
+            'CONFIG_KSU_SUSFS_ENABLE_LOG=y' \
+            'CONFIG_KSU_SUSFS_OPEN_REDIRECT=y' \
+            'CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y' \
+            'CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y' \
+            '# CONFIG_KSU_SUSFS_SUS_SU is not set' >> $F
+
+      - name: "Set build user/host"
+        working-directory: ${{ env.KERNELNAME }}
+        run: |
+          echo "== hardcoded user/host (before) =="
+          grep -rnI -i "eternyx\|LINUX_COMPILE_BY\|LINUX_COMPILE_HOST" Makefile scripts/mkcompile_h arch/arm64/Makefile 2>/dev/null || true
+          sed -i 's/^\(LINUX_COMPILE_BY=\).*/\1monirbd/; s/^\(LINUX_COMPILE_HOST=\).*/\1telegram/' scripts/mkcompile_h || true
+          echo "== (after) =="
+          grep -n "LINUX_COMPILE_BY\|LINUX_COMPILE_HOST" scripts/mkcompile_h || true
+
       - name: "Make defconfig"
         working-directory: ${{ env.KERNELNAME }}
         env:
@@ -233,6 +286,12 @@ jobs:
         run: |
           echo "PATH Variable: $PATH"
           make ${{ env.args }} ${{ env.DEFCONFIG }}
+
+      - name: "Verify SUSFS config"
+        working-directory: ${{ env.KERNELNAME }}
+        run: |
+          grep -E "^CONFIG_KSU|^CONFIG_NOMOUNT" ${{ env.OUT_DIR }}/.config || true
+          grep -q "^CONFIG_KSU_SUSFS=y" ${{ env.OUT_DIR }}/.config
 
       - name: dtc
         run: |
