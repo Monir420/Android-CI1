@@ -1,4 +1,4 @@
-name: "Build Kernel Boot Header v0"
+name: "Build Kernel Boot Header test"
 
 env:
   CONFIGURATION: "repos.json"
@@ -213,8 +213,8 @@ jobs:
       - name: "Integrate KernelSU (auto: syscall-tamper or manual hooks)"
         working-directory: ${{ env.KERNELNAME }}
         env:
-          KSU_REPO: midori01/KernelSU
-          KSU_BRANCH: main
+          KSU_REPO: KernelSU-Next/KernelSU-Next
+          KSU_BRANCH: legacy
         run: |
           # clone the fork directly (no setup.sh, so we know exactly which repo is used)
           git clone --depth=1 -b "$KSU_BRANCH" "https://github.com/$KSU_REPO" KernelSU
@@ -242,7 +242,11 @@ jobs:
             echo 'CONFIG_KSU_TAMPER_SYSCALL_TABLE=y' >> $F
           else
             echo "MODE=manual hooks"
-            grep -rq 'ksu_handle_execveat' KernelSU/kernel || { echo "this fork has no ksu_handle_execveat; manual hook script does not fit it"; exit 1; }
+            missing=0
+            for fn in ksu_handle_execveat ksu_handle_faccessat ksu_handle_stat ksu_handle_sys_read ksu_handle_sys_reboot; do
+              grep -rqw "$fn" KernelSU/kernel || { echo "missing in this KernelSU: $fn"; missing=1; }
+            done
+            [ "$missing" = 0 ] || { echo "this KernelSU fork does not match the manual hook set (see symbol list above)"; exit 1; }
             cat > /tmp/ksu_hooks.py <<'EOF'
           import re, sys
 
@@ -332,8 +336,8 @@ jobs:
 
           # KernelSU side (skipped if this KernelSU-Next branch already has SUSFS support)
           KSU_DIR=$(dirname "$(readlink -f drivers/kernelsu)")
-          if grep -rqi susfs "$KSU_DIR/kernel" 2>/dev/null; then
-            echo "KernelSU-Next already contains SUSFS support, skipping 10_enable_susfs_for_ksu.patch"
+          if grep -q 'KSU_SUSFS' "$KSU_DIR/kernel/Kconfig" 2>/dev/null; then
+            echo "this KernelSU already has SUSFS config options, skipping 10_enable_susfs_for_ksu.patch"
           else
             cp "$S"/KernelSU/10_enable_susfs_for_ksu.patch "$KSU_DIR/"
             (cd "$KSU_DIR" && patch -p1 --no-backup-if-mismatch < 10_enable_susfs_for_ksu.patch) || true
@@ -342,6 +346,14 @@ jobs:
           # kernel side
           cp "$S"/50_add_susfs_in_kernel-4.9.patch .
           patch -p1 --no-backup-if-mismatch < 50_add_susfs_in_kernel-4.9.patch || true
+
+          # known harmless reject on 4.9.227: only the #include context differs
+          if [ -f fs/proc/task_mmu.c.rej ]; then
+            grep -q 'susfs_def.h' fs/proc/task_mmu.c || \
+              sed -i '/#include <asm\/elf.h>/i #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n#include <linux/susfs_def.h>\n#endif\n' fs/proc/task_mmu.c
+            grep -n 'susfs_def.h' fs/proc/task_mmu.c
+            rm -f fs/proc/task_mmu.c.rej
+          fi
 
           echo "== rejected hunks =="
           find . -name '*.rej' | tee /tmp/rej.txt
