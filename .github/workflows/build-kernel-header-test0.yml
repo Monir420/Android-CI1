@@ -213,40 +213,69 @@ jobs:
       - name: "Integrate KernelSU (auto: syscall-tamper or manual hooks)"
         working-directory: ${{ env.KERNELNAME }}
         env:
+          # Option A (used when KSU_SETUP_URL is set): the project's own setup.sh
+          # e.g. DarkNightSu: https://raw.githubusercontent.com/max-araf/DarkNightSu/main/kernel/setup.sh  (arg: main)
+          KSU_SETUP_URL: ""
+          KSU_SETUP_ARG: main
+          # Option B (used when KSU_SETUP_URL is empty): clone a repo directly.
+          # KSU_BRANCH=auto picks the first branch/tag whose name matches legacy.*susfs
           KSU_REPO: KernelSU-Next/KernelSU-Next
-          KSU_BRANCH: legacy
+          KSU_BRANCH: auto
         run: |
-          # clone the fork directly (no setup.sh, so we know exactly which repo is used)
-          git clone --depth=1 -b "$KSU_BRANCH" "https://github.com/$KSU_REPO" KernelSU
-          git -C KernelSU log -1 --oneline
-          ln -sfn ../KernelSU/kernel drivers/kernelsu
-          grep -q kernelsu drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
-          if ! grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig; then
-            n=$(grep -n '^endmenu' drivers/Kconfig | tail -1 | cut -d: -f1)
-            sed -i "${n}i source \"drivers/kernelsu/Kconfig\"" drivers/Kconfig
+          if [ -n "$KSU_SETUP_URL" ]; then
+            curl -fLSs "$KSU_SETUP_URL" -o /tmp/ksu_setup.sh
+            bash /tmp/ksu_setup.sh "$KSU_SETUP_ARG"
+          else
+            if [ "$KSU_BRANCH" = "auto" ]; then
+              echo "== branches/tags of $KSU_REPO =="
+              git ls-remote --heads --tags "https://github.com/$KSU_REPO" | sed 's#.*refs/\(heads\|tags\)/##' | sort -u | tee /tmp/refs.txt | head -80
+              KSU_BRANCH=$(grep -i 'legacy.*susfs' /tmp/refs.txt | grep -v '\^{}' | head -1 || true)
+              [ -n "$KSU_BRANCH" ] || { echo "no legacy*susfs branch found, set KSU_BRANCH by hand from the list above"; exit 1; }
+              echo "auto-selected KSU_BRANCH=$KSU_BRANCH"
+            fi
+            git clone --depth=1 -b "$KSU_BRANCH" "https://github.com/$KSU_REPO" KernelSU
+            ln -sfn ../KernelSU/kernel drivers/kernelsu
+            grep -q kernelsu drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+            if ! grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig; then
+              n=$(grep -n '^endmenu' drivers/Kconfig | tail -1 | cut -d: -f1)
+              sed -i "${n}i source \"drivers/kernelsu/Kconfig\"" drivers/Kconfig
+            fi
           fi
-          ls -la drivers/kernelsu/ | head
+          ls -la drivers/kernelsu | head -3
+          KSU_DIR=$(dirname "$(readlink -f drivers/kernelsu)")
+          echo "KSU_DIR=$KSU_DIR"
+          git -C "$KSU_DIR" log -1 --oneline || true
+          echo "== top of KSU dir =="; ls "$KSU_DIR"; ls "$KSU_DIR/kernel" | head -60
+          echo "== patch/hook/doc files in KSU dir =="
+          find "$KSU_DIR" \( -iname '*.patch' -o -iname '*hook*' -o -iname 'README*' \) -not -path '*/manager/*' -not -path '*/website/*' | head -30
+          echo "== kernel/Kconfig =="; cat "$KSU_DIR/kernel/Kconfig" 2>/dev/null || true
 
           echo "== ksu symbols available in this fork =="
-          grep -rhoE 'ksu_handle_[a-z_]+' KernelSU/kernel | sort -u
+          grep -rhoE 'ksu_handle_[a-z_]+' "$KSU_DIR/kernel" | sort -u
           echo "== hook-related Kconfig symbols =="
-          grep -hE '^config KSU' KernelSU/kernel/Kconfig || true
+          grep -hE '^config ' "$KSU_DIR/kernel/Kconfig" || true
 
           F=arch/arm64/configs/${{ env.DEFCONFIG }}
           sed -i '/^CONFIG_KPROBES=/d;/^CONFIG_LOCALVERSION=/d;/^CONFIG_KSU/d;/^# CONFIG_KPROBES/d;/^# CONFIG_KSU/d' $F
           echo 'CONFIG_LOCALVERSION="-Sleepy-Reboot-KSU"' >> $F
           printf '%s\n' 'CONFIG_KSU=y' '# CONFIG_KPROBES is not set' >> $F
 
-          if grep -q 'KSU_TAMPER_SYSCALL_TABLE' KernelSU/kernel/Kconfig; then
+          if grep -q 'KSU_TAMPER_SYSCALL_TABLE' "$KSU_DIR/kernel/Kconfig"; then
             echo "MODE=tamper (fork supports syscall-table method, no source hooks needed)"
             echo 'CONFIG_KSU_TAMPER_SYSCALL_TABLE=y' >> $F
           else
             echo "MODE=manual hooks"
+            grep -q 'KSU_MANUAL_HOOK' "$KSU_DIR/kernel/Kconfig" && echo 'CONFIG_KSU_MANUAL_HOOK=y' >> $F
             missing=0
             for fn in ksu_handle_execveat ksu_handle_faccessat ksu_handle_stat ksu_handle_sys_read ksu_handle_sys_reboot; do
-              grep -rqw "$fn" KernelSU/kernel || { echo "missing in this KernelSU: $fn"; missing=1; }
+              grep -rqw "$fn" "$KSU_DIR/kernel" || { echo "missing in this KernelSU: $fn"; missing=1; }
             done
-            [ "$missing" = 0 ] || { echo "this KernelSU fork does not match the manual hook set (see symbol list above)"; exit 1; }
+            if [ "$missing" != 0 ]; then
+              echo "== prototypes of ksu_handle_* in this KernelSU =="
+              grep -rn "ksu_handle_\|ksu_vfs_read_hook\|ksu_input_hook" "$KSU_DIR/kernel" --include=*.h | head -40
+              echo "this KernelSU does not match the manual hook set (see lists above), send this log"
+              exit 1
+            fi
             cat > /tmp/ksu_hooks.py <<'EOF'
           import re, sys
 
@@ -334,14 +363,14 @@ jobs:
           cp -rv "$S"/fs/* fs/
           cp -rv "$S"/include/linux/* include/linux/
 
-          # KernelSU side (skipped if this KernelSU-Next branch already has SUSFS support)
+          # KernelSU side: the simonpunk 10_*.patch targets old tiann layouts and does not fit KernelSU-Next,
+          # so this KernelSU must already ship SUSFS (use a *susfs* branch).
           KSU_DIR=$(dirname "$(readlink -f drivers/kernelsu)")
-          if grep -q 'KSU_SUSFS' "$KSU_DIR/kernel/Kconfig" 2>/dev/null; then
-            echo "this KernelSU already has SUSFS config options, skipping 10_enable_susfs_for_ksu.patch"
-          else
-            cp "$S"/KernelSU/10_enable_susfs_for_ksu.patch "$KSU_DIR/"
-            (cd "$KSU_DIR" && patch -p1 --no-backup-if-mismatch < 10_enable_susfs_for_ksu.patch) || true
+          if ! grep -q 'KSU_SUSFS' "$KSU_DIR/kernel/Kconfig" 2>/dev/null; then
+            echo "this KernelSU has no SUSFS config options; use a susfs branch (see branch list in the KernelSU step log)"
+            exit 1
           fi
+          echo "KernelSU side already has SUSFS:"; grep -n 'KSU_SUSFS' "$KSU_DIR/kernel/Kconfig" | head -30
 
           # kernel side
           cp "$S"/50_add_susfs_in_kernel-4.9.patch .
