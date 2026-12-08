@@ -1,0 +1,453 @@
+name: "Build Kernel Boot Header v0"
+
+env:
+  CONFIGURATION: "repos.json"
+  OUT_DIR: "${{ github.workspace }}/out"
+
+on:
+  watch:
+    types: [started]
+
+     
+  workflow_dispatch:
+    inputs:
+      devicename:
+          description: 'Codename Device'
+          required: true
+          default: 'vince'
+      defconfig:
+          description: 'defconfig target'
+          required: true
+      kernelname:
+          description: 'Kernel name'
+          required: true
+          default: 'sleepyR'
+      kernelrepo:
+          description: 'Kernel source link'
+          required: true
+      kernelbranch:
+          description: 'Kernel source branch'
+          required: true
+      anykernelrepo:
+          description: 'Anykernel source link'
+          required: true
+      anykernelbranch:
+          description: 'Anykernel source branch'
+          required: true
+
+jobs:
+  Set-repos:
+    name: "Configuration CI"
+    runs-on: ubuntu-latest
+    outputs:
+      repos: ${{ steps.generate-matrix.outputs.repos }}
+      builddate: ${{ steps.generate-builddate.outputs.builddate }}
+    steps:
+      - name: "Checkout"
+        uses: actions/checkout@v4
+        with:
+          submodules: true 
+
+      - name: "Generate CI"
+        id: generate-matrix
+        run: |
+          echo "repos<<EOF" >> $GITHUB_OUTPUT
+          cat  ${{ env.CONFIGURATION }} >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+      - name: "Set builddate"
+        id: generate-builddate
+        run: echo "builddate=$(date +'%Y%m%d')" >> $GITHUB_OUTPUT
+
+  Build-Kernel:
+    name: "Build kernel"
+    runs-on: ubuntu-22.04
+    needs:
+      - Set-repos
+    strategy:
+      max-parallel: 4
+      fail-fast: false
+      matrix:
+        repos: ${{ fromJSON(needs.Set-repos.outputs.repos) }}
+    env:
+      TZ: Asia/Jakarta
+      KBUILD_BUILD_USER: monirbd
+      KBUILD_BUILD_HOST: telegram
+      DEVICE: ${{ github.event.inputs.device }}
+
+      WORKSPACE: ${{ github.workspace }}
+
+      builddate: "${{ needs.Set-repos.outputs.builddate }}"
+
+      DEFCONFIG: ${{ github.event.inputs.defconfig }}
+      DEVICENAME: ${{ github.event.inputs.devicename }}
+      KERNELNAME: ${{ github.event.inputs.kernelname }}
+      KERNELREPO: ${{ github.event.inputs.kernelrepo }}
+      KERNELBRANCH: ${{ github.event.inputs.kernelbranch }}
+      ANYKERNELREPO: ${{ github.event.inputs.anykernelrepo }}
+      ANYKERNELBRANCH: ${{ github.event.inputs.anykernelbranch }}
+
+      withKernelSU: ${{ matrix.repos.withKernelSU }}
+      ccache: ${{ matrix.repos.ccache }}
+      useAnykernel: ${{ matrix.repos.AnyKernel3.use }}
+      release: ${{ matrix.repos.AnyKernel3.release }}
+    steps:
+      - name: "Install Dependency"
+        run: |
+          wget https://raw.githubusercontent.com/KanariaAlt/Android-CI/main/Common/Dependency.sh
+          bash Dependency.sh
+
+      - name: Set Git Config
+        run: |
+          wget https://raw.githubusercontent.com/KanariaAlt/Android-CI/main/Common/Git-Config.sh
+          bash Git-Config.sh
+
+      - name: "Setup Anykernel3"
+        env:
+          params: "${{ toJSON(matrix.repos.AnyKernel3) }}"
+        run: |
+          git clone --recursive --depth=1 -j $(nproc) --branch $ANYKERNELBRANCH $ANYKERNELREPO AnyKernel3
+
+          echo "Setup Anykernel3 => ($ANYKERNELREPO)"
+
+      - name: "Clone kernel source => (${{ env.KERNELREPO }})"
+        run: |
+          git clone --recursive --depth=1 -j $(nproc) --branch $KERNELBRANCH $KERNELREPO $KERNELNAME
+          
+      - name: "Inspect KSU/SUSFS in source"
+        working-directory: ${{ env.KERNELNAME }}
+        run: |
+          echo "== vince configs =="; ls arch/arm64/configs | grep -i vince || true
+          echo "== kernelsu dirs =="; ls -d drivers/kernelsu drivers/kernelsu* KernelSU* 2>/dev/null || true
+          echo "== ksu/susfs files =="; grep -rIl -E "ksu_|susfs" --include=*.c --include=*.h --include=Makefile --include=Kconfig . | head -60 || true
+          echo "== kernel version =="; head -5 Makefile
+
+      - name: "Clone Clang"
+        env:
+          toolchains: "${{ toJSON(matrix.repos.toolchains) }}"
+        run: |
+          toolchains_num="$(echo $toolchains | jq 'length')"
+          echo "There is $toolchains_num defined toolchains."
+          for ((i=0;i<toolchains_num;i++)); do
+            toolchain_name=$(echo $toolchains | jq -r ".[$i].name")
+            # Github
+            toolchain_repo=$(echo $toolchains | jq -r ".[$i].repo")
+            toolchain_branch=$(echo $toolchains | jq -r ".[$i].branch")
+            # From archive
+            toolchain_url=$(echo $toolchains | jq -r ".[$i].url")
+            
+            echo $toolchain_url
+            if [ -z "${toolchain_url:-}" ] || [ "$toolchain_url" = "null" ];  then
+              git clone --recursive --depth=1 -j $(nproc) --branch $toolchain_branch $toolchain_repo $toolchain_name
+              echo "Clone $toolchain_name => ($toolchain_repo)"
+            else
+              wget "$toolchain_url"
+              filename="${toolchain_url##*/}"
+              mkdir -p $toolchain_name
+              case "$filename" in
+                *.zip)
+                  unzip -d $toolchain_name "$filename"
+                  ;;
+                *.tar)
+                  tar xvf "$filename" -C $toolchain_name
+                  ;;
+                *.tar.gz)
+                  tar zxvf "$filename" -C $toolchain_name
+                  ;;
+                *.rar)
+                  unrar x "$filename" $toolchain_name
+                  ;;
+                *)
+                  echo "unknown file type: $filename"
+                  ;;
+              esac
+            fi
+
+            jq -r ".[$i].binPath[] | tostring" <<< "$toolchains" | while read -r bin_path; do
+              echo "$WORKSPACE/$toolchain_name/$bin_path" >> $GITHUB_PATH
+            done
+          done
+
+      - name: "Set args"
+        id: generate-args
+        env:
+          params: "${{ toJSON(matrix.repos.params) }}"
+          THREAD: $(nproc --all)
+        run: |
+          echo "PATH Variable: $PATH"
+
+          ARCH=$(echo $params | jq -r ".ARCH")
+          CC=$(echo $params | jq -r ".CC")
+
+          args="-j${{ env.THREAD }}"
+          if [ -n "${{ env.OUT_DIR }}" ]; then
+            mkdir -p ${{ env.OUT_DIR }} && args="$args O=${{ env.OUT_DIR }}"
+          fi
+          if [ -n "$ARCH" ]; then
+            args="$args ARCH=$ARCH"
+          fi
+          if [ -n "$CC" ]; then
+
+            if [[ "$CC" == *"/"* ]]; then
+              CC=${{ env.WORKSPACE }}/$CC
+            fi
+
+            if [ ${{ env.ccache }} = true ]; then
+              args="$args CC=\"ccache $CC\""
+            else
+              args="$args CC=$CC"
+            fi
+          fi
+          while read -r externalCommand; do
+            key=$(echo "$externalCommand" | cut -d= -f1)
+            value=$(echo "$externalCommand" | cut -d= -f2)
+            if [[ "$value" == *"/"* ]]; then
+              value="${{ env.WORKSPACE }}/$value"
+            fi
+            args="$args $key=$value"
+          done < <(jq -r '.externalCommand | to_entries[] | "\(.key)=\(.value)"' <<< "$params")
+        
+          echo "$args"
+          echo "ARCH=$ARCH" >> $GITHUB_OUTPUT
+          echo "args=$args" >> $GITHUB_OUTPUT
+          
+      - name: "Integrate KernelSU (auto: syscall-tamper or manual hooks)"
+        working-directory: ${{ env.KERNELNAME }}
+        env:
+          KSU_REPO: midori01/KernelSU
+          KSU_BRANCH: main
+        run: |
+          # clone the fork directly (no setup.sh, so we know exactly which repo is used)
+          git clone --depth=1 -b "$KSU_BRANCH" "https://github.com/$KSU_REPO" KernelSU
+          git -C KernelSU log -1 --oneline
+          ln -sfn ../KernelSU/kernel drivers/kernelsu
+          grep -q kernelsu drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          if ! grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig; then
+            n=$(grep -n '^endmenu' drivers/Kconfig | tail -1 | cut -d: -f1)
+            sed -i "${n}i source \"drivers/kernelsu/Kconfig\"" drivers/Kconfig
+          fi
+          ls -la drivers/kernelsu/ | head
+
+          echo "== ksu symbols available in this fork =="
+          grep -rhoE 'ksu_handle_[a-z_]+' KernelSU/kernel | sort -u
+          echo "== hook-related Kconfig symbols =="
+          grep -hE '^config KSU' KernelSU/kernel/Kconfig || true
+
+          F=arch/arm64/configs/${{ env.DEFCONFIG }}
+          sed -i '/^CONFIG_KPROBES=/d;/^CONFIG_LOCALVERSION=/d;/^CONFIG_KSU/d;/^# CONFIG_KPROBES/d;/^# CONFIG_KSU/d' $F
+          echo 'CONFIG_LOCALVERSION="-Sleepy-Reboot-KSU"' >> $F
+          printf '%s\n' 'CONFIG_KSU=y' '# CONFIG_KPROBES is not set' >> $F
+
+          if grep -q 'KSU_TAMPER_SYSCALL_TABLE' KernelSU/kernel/Kconfig; then
+            echo "MODE=tamper (fork supports syscall-table method, no source hooks needed)"
+            echo 'CONFIG_KSU_TAMPER_SYSCALL_TABLE=y' >> $F
+          else
+            echo "MODE=manual hooks"
+            grep -rq 'ksu_handle_execveat' KernelSU/kernel || { echo "this fork has no ksu_handle_execveat; manual hook script does not fit it"; exit 1; }
+            cat > /tmp/ksu_hooks.py <<'EOF'
+          import re, sys
+
+          def patch(path, edits):
+              s = open(path).read()
+              for anchor, new, mode in edits:
+                  if anchor not in s:
+                      sys.exit(f"[hook] anchor not found in {path}: {anchor!r}")
+                  if mode == 'before':
+                      s = s.replace(anchor, new + anchor, 1)
+                  elif mode == 'before_all':
+                      s = s.replace(anchor, new + anchor)
+                  elif mode == 'after':
+                      s = s.replace(anchor, anchor + new, 1)
+              open(path, 'w').write(s)
+              print("[hook] patched", path)
+
+          def after_nth(path, start, anchor, new):
+              s = open(path).read()
+              i = s.index(start)
+              j = s.index(anchor, i)
+              s = s[:j] + new + s[j:]
+              open(path, 'w').write(s)
+              print("[hook] patched", path)
+
+          # fs/exec.c
+          patch('fs/exec.c', [
+            ('int do_execve(struct filename *filename,',
+             '#ifdef CONFIG_KSU\n__attribute__((hot))\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,\n\t\t\t\tvoid *argv, void *envp, int *flags);\n#endif\n\n', 'before'),
+            ('\treturn do_execveat_common(AT_FDCWD, filename, argv, envp, 0);',
+             '#ifdef CONFIG_KSU\n\tksu_handle_execveat((int *)AT_FDCWD, &filename, &argv, &envp, 0);\n#endif\n', 'before_all'),
+          ])
+
+          # fs/open.c
+          patch('fs/open.c', [
+            ('SYSCALL_DEFINE3(faccessat,',
+             '#ifdef CONFIG_KSU\n__attribute__((hot))\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user,\n\t\t\t\tint *mode, int *flags);\n#endif\n\n', 'before'),
+            ('\tif (mode & ~S_IRWXO)',
+             '#ifdef CONFIG_KSU\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif\n\n', 'before'),
+          ])
+
+          # fs/read_write.c
+          patch('fs/read_write.c', [
+            ('SYSCALL_DEFINE3(read, unsigned int, fd,',
+             '#ifdef CONFIG_KSU\nextern bool ksu_vfs_read_hook __read_mostly;\nextern __attribute__((cold)) int ksu_handle_sys_read(unsigned int fd,\n\t\t\t\tchar __user **buf_ptr, size_t *count_ptr);\n#endif\n\n', 'before'),
+          ])
+          after_nth('fs/read_write.c', 'SYSCALL_DEFINE3(read, unsigned int, fd,', '\tif (f.file) {',
+            '#ifdef CONFIG_KSU\n\tif (unlikely(ksu_vfs_read_hook))\n\t\tksu_handle_sys_read(fd, &buf, &count);\n#endif\n')
+
+          # fs/stat.c
+          patch('fs/stat.c', [
+            ('SYSCALL_DEFINE4(newfstatat,',
+             '#ifdef CONFIG_KSU\n__attribute__((hot))\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user,\n\t\t\t\tint *flags);\n#endif\n\n', 'before'),
+          ])
+          after_nth('fs/stat.c', 'SYSCALL_DEFINE4(newfstatat,', '\terror = vfs_fstatat(dfd, filename, &stat, flag);',
+            '#ifdef CONFIG_KSU\n\tksu_handle_stat(&dfd, &filename, &flag);\n#endif\n')
+
+          # kernel/reboot.c
+          patch('kernel/reboot.c', [
+            ('SYSCALL_DEFINE4(reboot,',
+             '#ifdef CONFIG_KSU\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif\n\n', 'before'),
+            ('\t/* We only trust the superuser with rebooting the system. */',
+             '#ifdef CONFIG_KSU\n\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n#endif\n', 'before'),
+          ])
+          EOF
+            python3 /tmp/ksu_hooks.py
+          fi
+          git diff --stat || true
+
+      - name: "Integrate NoMount (built-in)"
+        working-directory: ${{ env.KERNELNAME }}
+        run: |
+          curl -LSs https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh | bash -
+          sed -i '/^CONFIG_NOMOUNT=/d' arch/arm64/configs/${{ env.DEFCONFIG }}
+          echo 'CONFIG_NOMOUNT=y' >> arch/arm64/configs/${{ env.DEFCONFIG }}     
+
+      - name: "Integrate SUSFS (simonpunk kernel-4.9)"
+        working-directory: ${{ env.KERNELNAME }}
+        run: |
+          test -e drivers/kernelsu || { echo "KernelSU not integrated"; exit 1; }
+          git clone --depth=1 -b kernel-4.9 https://gitlab.com/simonpunk/susfs4ksu.git "$WORKSPACE/susfs4ksu"
+          S="$WORKSPACE/susfs4ksu/kernel_patches"
+          ls -R "$S" | head -40
+
+          cp -rv "$S"/fs/* fs/
+          cp -rv "$S"/include/linux/* include/linux/
+
+          # KernelSU side (skipped if this KernelSU-Next branch already has SUSFS support)
+          KSU_DIR=$(dirname "$(readlink -f drivers/kernelsu)")
+          if grep -rqi susfs "$KSU_DIR/kernel" 2>/dev/null; then
+            echo "KernelSU-Next already contains SUSFS support, skipping 10_enable_susfs_for_ksu.patch"
+          else
+            cp "$S"/KernelSU/10_enable_susfs_for_ksu.patch "$KSU_DIR/"
+            (cd "$KSU_DIR" && patch -p1 --no-backup-if-mismatch < 10_enable_susfs_for_ksu.patch) || true
+          fi
+
+          # kernel side
+          cp "$S"/50_add_susfs_in_kernel-4.9.patch .
+          patch -p1 --no-backup-if-mismatch < 50_add_susfs_in_kernel-4.9.patch || true
+
+          echo "== rejected hunks =="
+          find . -name '*.rej' | tee /tmp/rej.txt
+          if [ -s /tmp/rej.txt ]; then
+            while read -r f; do echo "---- $f"; cat "$f"; done < /tmp/rej.txt
+            echo "SUSFS patch failed, see rejects above"
+            exit 1
+          fi
+
+          F=arch/arm64/configs/${{ env.DEFCONFIG }}
+          sed -i '/^CONFIG_KSU_SUSFS/d;/^# CONFIG_KSU_SUSFS/d' $F
+          printf '%s\n' \
+            'CONFIG_KSU_SUSFS=y' \
+            'CONFIG_KSU_SUSFS_SUS_PATH=y' \
+            'CONFIG_KSU_SUSFS_SUS_MOUNT=y' \
+            'CONFIG_KSU_SUSFS_SUS_KSTAT=y' \
+            'CONFIG_KSU_SUSFS_SPOOF_UNAME=y' \
+            'CONFIG_KSU_SUSFS_ENABLE_LOG=y' \
+            'CONFIG_KSU_SUSFS_OPEN_REDIRECT=y' \
+            'CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y' \
+            'CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y' \
+            '# CONFIG_KSU_SUSFS_SUS_SU is not set' >> $F
+
+      - name: "Set build user/host"
+        working-directory: ${{ env.KERNELNAME }}
+        run: |
+          echo "== hardcoded user/host (before) =="
+          grep -rnI -i "eternyx\|LINUX_COMPILE_BY\|LINUX_COMPILE_HOST" Makefile scripts/mkcompile_h arch/arm64/Makefile 2>/dev/null || true
+          sed -i 's/^\(LINUX_COMPILE_BY=\).*/\1monirbd/; s/^\(LINUX_COMPILE_HOST=\).*/\1telegram/' scripts/mkcompile_h || true
+          echo "== (after) =="
+          grep -n "LINUX_COMPILE_BY\|LINUX_COMPILE_HOST" scripts/mkcompile_h || true
+
+      - name: "Make defconfig"
+        working-directory: ${{ env.KERNELNAME }}
+        env:
+          args: ${{ steps.generate-args.outputs.args }}
+          arch: ${{ steps.generate-args.outputs.ARCH }}
+        run: |
+          echo "PATH Variable: $PATH"
+          make ${{ env.args }} ${{ env.DEFCONFIG }}
+
+      - name: "Verify SUSFS config"
+        working-directory: ${{ env.KERNELNAME }}
+        run: |
+          grep -E "^CONFIG_KSU|^CONFIG_NOMOUNT" ${{ env.OUT_DIR }}/.config || true
+          grep -q "^CONFIG_KSU_SUSFS=y" ${{ env.OUT_DIR }}/.config
+
+      - name: dtc
+        run: |
+          export DTC_EXT=/usr/bin/dtc
+
+      - name: "Build kernel"
+        working-directory: ${{ env.KERNELNAME }}
+        env:
+          args: ${{ steps.generate-args.outputs.args }}
+        run: |
+          echo "PATH Variable: $PATH"
+          make ${{ env.args }}
+
+      - name: "Upload Image.gz-dtb"
+        uses: actions/upload-artifact@v4
+        env:
+          arch: ${{ steps.generate-args.outputs.ARCH }}
+        with:
+          name: Image.gz-dtb${{ env.DEVICENAME }}-${{ env.KERNELNAME }}-${{ env.builddate }}
+          path: ${{ env.OUT_DIR }}/arch/${{ env.arch }}/boot/Image.gz-dtb
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: "Upload Image"
+        uses: actions/upload-artifact@v4
+        env:
+          arch: ${{ steps.generate-args.outputs.ARCH }}
+        with:
+          name: Image
+          path: ${{ env.OUT_DIR }}/arch/${{ env.arch }}/boot/Image
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: "Pack AnyKernel3.zip"
+        if: ${{ env.useAnykernel == 'true' }}
+        env:
+          arch: ${{ steps.generate-args.outputs.ARCH }}
+          anykernel: "${{ env.WORKSPACE }}/${{ env.DEVICENAME }}-${{ env.KERNELNAME }}_${{ env.builddate }}"
+        run: |
+          ls -al
+
+          if [ -e "${{ env.OUT_DIR }}/arch/${{ env.arch }}/boot/Image.gz-dtb" ]; then
+            cp -f ${{ env.OUT_DIR }}/arch/${{ env.arch }}/boot/Image.gz-dtb ./AnyKernel3/
+          fi
+          
+          cd AnyKernel3/
+          zip -q -r "${{ env.anykernel }}.zip" *
+
+      - name: "Upload AnyKernel3 image => (${{ env.builddate }})"
+        uses: actions/upload-artifact@v4
+        if: ${{ env.useAnykernel == 'true' }}
+        with:
+          name: "${{ env.DEVICENAME }}-${{ env.KERNELNAME }}_${{ env.builddate }}"
+          path: AnyKernel3/*
+
+      - name: Create GitHub Release => (${{ env.builddate }})
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        if: ${{ env.useAnykernel == 'true' && env.release == 'true' }}
+        with:
+          tag_name: v${{ env.builddate }}.${{ github.run_number }}
+          files: "${{ env.WORKSPACE }}/${{ env.DEVICENAME }}-${{ env.KERNELNAME }}_${{ env.builddate }}.zip"
+          generate_release_notes: true
