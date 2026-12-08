@@ -18,10 +18,11 @@ on:
       defconfig:
           description: 'defconfig target'
           required: true
+          default: 'vince_defconfig'
       kernelname:
           description: 'Kernel name'
           required: true
-          default: 'sleepyR'
+          default: 'Sleepy-Reforge'
       kernelrepo:
           description: 'Kernel source link'
           required: true
@@ -70,8 +71,6 @@ jobs:
         repos: ${{ fromJSON(needs.Set-repos.outputs.repos) }}
     env:
       TZ: Asia/Jakarta
-      KBUILD_BUILD_USER: monirbd
-      KBUILD_BUILD_HOST: telegram
       DEVICE: ${{ github.event.inputs.device }}
 
       WORKSPACE: ${{ github.workspace }}
@@ -209,211 +208,23 @@ jobs:
           echo "$args"
           echo "ARCH=$ARCH" >> $GITHUB_OUTPUT
           echo "args=$args" >> $GITHUB_OUTPUT
-          
-      - name: "Integrate KernelSU (auto: syscall-tamper or manual hooks)"
+
+      - name: "Integrate KernelSU (syscall method)"
         working-directory: ${{ env.KERNELNAME }}
-        env:
-          # Option A (used when KSU_SETUP_URL is set): the project's own setup.sh
-          # e.g. DarkNightSu: https://raw.githubusercontent.com/max-araf/DarkNightSu/main/kernel/setup.sh  (arg: main)
-          KSU_SETUP_URL: ""
-          KSU_SETUP_ARG: main
-          # Option B (used when KSU_SETUP_URL is empty): clone a repo directly.
-          # KSU_BRANCH=auto picks the first branch/tag whose name matches legacy.*susfs
-          KSU_REPO: KernelSU-Next/KernelSU-Next
-          KSU_BRANCH: auto
         run: |
-          if [ -n "$KSU_SETUP_URL" ]; then
-            curl -fLSs "$KSU_SETUP_URL" -o /tmp/ksu_setup.sh
-            bash /tmp/ksu_setup.sh "$KSU_SETUP_ARG"
-          else
-            if [ "$KSU_BRANCH" = "auto" ]; then
-              echo "== branches/tags of $KSU_REPO =="
-              git ls-remote --heads --tags "https://github.com/$KSU_REPO" | sed 's#.*refs/\(heads\|tags\)/##' | sort -u | tee /tmp/refs.txt | head -80
-              KSU_BRANCH=$(grep -i 'legacy.*susfs' /tmp/refs.txt | grep -v '\^{}' | head -1 || true)
-              [ -n "$KSU_BRANCH" ] || { echo "no legacy*susfs branch found, set KSU_BRANCH by hand from the list above"; exit 1; }
-              echo "auto-selected KSU_BRANCH=$KSU_BRANCH"
-            fi
-            git clone --depth=1 -b "$KSU_BRANCH" "https://github.com/$KSU_REPO" KernelSU
-            ln -sfn ../KernelSU/kernel drivers/kernelsu
-            grep -q kernelsu drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
-            if ! grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig; then
-              n=$(grep -n '^endmenu' drivers/Kconfig | tail -1 | cut -d: -f1)
-              sed -i "${n}i source \"drivers/kernelsu/Kconfig\"" drivers/Kconfig
-            fi
-          fi
-          ls -la drivers/kernelsu | head -3
-          KSU_DIR=$(dirname "$(readlink -f drivers/kernelsu)")
-          echo "KSU_DIR=$KSU_DIR"
-          git -C "$KSU_DIR" log -1 --oneline || true
-          echo "== top of KSU dir =="; ls "$KSU_DIR"; ls "$KSU_DIR/kernel" | head -60
-          echo "== patch/hook/doc files in KSU dir =="
-          find "$KSU_DIR" \( -iname '*.patch' -o -iname '*hook*' -o -iname 'README*' \) -not -path '*/manager/*' -not -path '*/website/*' | head -30
-          echo "== kernel/Kconfig =="; cat "$KSU_DIR/kernel/Kconfig" 2>/dev/null || true
-
-          echo "== ksu symbols available in this fork =="
-          grep -rhoE 'ksu_handle_[a-z_]+' "$KSU_DIR/kernel" | sort -u
-          echo "== hook-related Kconfig symbols =="
-          grep -hE '^config ' "$KSU_DIR/kernel/Kconfig" || true
-
+          curl -LSs "https://raw.githubusercontent.com/max-araf/DarkNightSu/main/kernel/setup.sh" | bash -s main
           F=arch/arm64/configs/${{ env.DEFCONFIG }}
-          sed -i '/^CONFIG_KPROBES=/d;/^CONFIG_LOCALVERSION=/d;/^CONFIG_KSU/d;/^# CONFIG_KPROBES/d;/^# CONFIG_KSU/d' $F
+          sed -i '/^CONFIG_KPROBES=/d' $F
+          sed -i '/^CONFIG_LOCALVERSION=/d' $F
           echo 'CONFIG_LOCALVERSION="-Sleepy-Reboot-KSU"' >> $F
-          printf '%s\n' 'CONFIG_KSU=y' '# CONFIG_KPROBES is not set' >> $F
-
-          if grep -q 'KSU_TAMPER_SYSCALL_TABLE' "$KSU_DIR/kernel/Kconfig"; then
-            echo "MODE=tamper (fork supports syscall-table method, no source hooks needed)"
-            echo 'CONFIG_KSU_TAMPER_SYSCALL_TABLE=y' >> $F
-          else
-            echo "MODE=manual hooks"
-            grep -q 'KSU_MANUAL_HOOK' "$KSU_DIR/kernel/Kconfig" && echo 'CONFIG_KSU_MANUAL_HOOK=y' >> $F
-            missing=0
-            for fn in ksu_handle_execveat ksu_handle_faccessat ksu_handle_stat ksu_handle_sys_read ksu_handle_sys_reboot; do
-              grep -rqw "$fn" "$KSU_DIR/kernel" || { echo "missing in this KernelSU: $fn"; missing=1; }
-            done
-            if [ "$missing" != 0 ]; then
-              echo "== prototypes of ksu_handle_* in this KernelSU =="
-              grep -rn "ksu_handle_\|ksu_vfs_read_hook\|ksu_input_hook" "$KSU_DIR/kernel" --include=*.h | head -40
-              echo "this KernelSU does not match the manual hook set (see lists above), send this log"
-              exit 1
-            fi
-            cat > /tmp/ksu_hooks.py <<'EOF'
-          import re, sys
-
-          def patch(path, edits):
-              s = open(path).read()
-              for anchor, new, mode in edits:
-                  if anchor not in s:
-                      sys.exit(f"[hook] anchor not found in {path}: {anchor!r}")
-                  if mode == 'before':
-                      s = s.replace(anchor, new + anchor, 1)
-                  elif mode == 'before_all':
-                      s = s.replace(anchor, new + anchor)
-                  elif mode == 'after':
-                      s = s.replace(anchor, anchor + new, 1)
-              open(path, 'w').write(s)
-              print("[hook] patched", path)
-
-          def after_nth(path, start, anchor, new):
-              s = open(path).read()
-              i = s.index(start)
-              j = s.index(anchor, i)
-              s = s[:j] + new + s[j:]
-              open(path, 'w').write(s)
-              print("[hook] patched", path)
-
-          # fs/exec.c
-          patch('fs/exec.c', [
-            ('int do_execve(struct filename *filename,',
-             '#ifdef CONFIG_KSU\n__attribute__((hot))\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,\n\t\t\t\tvoid *argv, void *envp, int *flags);\n#endif\n\n', 'before'),
-            ('\treturn do_execveat_common(AT_FDCWD, filename, argv, envp, 0);',
-             '#ifdef CONFIG_KSU\n\tksu_handle_execveat((int *)AT_FDCWD, &filename, &argv, &envp, 0);\n#endif\n', 'before_all'),
-          ])
-
-          # fs/open.c
-          patch('fs/open.c', [
-            ('SYSCALL_DEFINE3(faccessat,',
-             '#ifdef CONFIG_KSU\n__attribute__((hot))\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user,\n\t\t\t\tint *mode, int *flags);\n#endif\n\n', 'before'),
-            ('\tif (mode & ~S_IRWXO)',
-             '#ifdef CONFIG_KSU\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif\n\n', 'before'),
-          ])
-
-          # fs/read_write.c
-          patch('fs/read_write.c', [
-            ('SYSCALL_DEFINE3(read, unsigned int, fd,',
-             '#ifdef CONFIG_KSU\nextern bool ksu_vfs_read_hook __read_mostly;\nextern __attribute__((cold)) int ksu_handle_sys_read(unsigned int fd,\n\t\t\t\tchar __user **buf_ptr, size_t *count_ptr);\n#endif\n\n', 'before'),
-          ])
-          after_nth('fs/read_write.c', 'SYSCALL_DEFINE3(read, unsigned int, fd,', '\tif (f.file) {',
-            '#ifdef CONFIG_KSU\n\tif (unlikely(ksu_vfs_read_hook))\n\t\tksu_handle_sys_read(fd, &buf, &count);\n#endif\n')
-
-          # fs/stat.c
-          patch('fs/stat.c', [
-            ('SYSCALL_DEFINE4(newfstatat,',
-             '#ifdef CONFIG_KSU\n__attribute__((hot))\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user,\n\t\t\t\tint *flags);\n#endif\n\n', 'before'),
-          ])
-          after_nth('fs/stat.c', 'SYSCALL_DEFINE4(newfstatat,', '\terror = vfs_fstatat(dfd, filename, &stat, flag);',
-            '#ifdef CONFIG_KSU\n\tksu_handle_stat(&dfd, &filename, &flag);\n#endif\n')
-
-          # kernel/reboot.c
-          patch('kernel/reboot.c', [
-            ('SYSCALL_DEFINE4(reboot,',
-             '#ifdef CONFIG_KSU\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif\n\n', 'before'),
-            ('\t/* We only trust the superuser with rebooting the system. */',
-             '#ifdef CONFIG_KSU\n\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n#endif\n', 'before'),
-          ])
-          EOF
-            python3 /tmp/ksu_hooks.py
-          fi
-          git diff --stat || true
+          printf '%s\n' 'CONFIG_KSU=y' 'CONFIG_KSU_TAMPER_SYSCALL_TABLE=y' '# CONFIG_KPROBES is not set' >> $F
 
       - name: "Integrate NoMount (built-in)"
         working-directory: ${{ env.KERNELNAME }}
         run: |
           curl -LSs https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh | bash -
           sed -i '/^CONFIG_NOMOUNT=/d' arch/arm64/configs/${{ env.DEFCONFIG }}
-          echo 'CONFIG_NOMOUNT=y' >> arch/arm64/configs/${{ env.DEFCONFIG }}     
-
-      - name: "Integrate SUSFS (simonpunk kernel-4.9)"
-        working-directory: ${{ env.KERNELNAME }}
-        run: |
-          test -e drivers/kernelsu || { echo "KernelSU not integrated"; exit 1; }
-          git clone --depth=1 -b kernel-4.9 https://gitlab.com/simonpunk/susfs4ksu.git "$WORKSPACE/susfs4ksu"
-          S="$WORKSPACE/susfs4ksu/kernel_patches"
-          ls -R "$S" | head -40
-
-          cp -rv "$S"/fs/* fs/
-          cp -rv "$S"/include/linux/* include/linux/
-
-          # KernelSU side: the simonpunk 10_*.patch targets old tiann layouts and does not fit KernelSU-Next,
-          # so this KernelSU must already ship SUSFS (use a *susfs* branch).
-          KSU_DIR=$(dirname "$(readlink -f drivers/kernelsu)")
-          if ! grep -q 'KSU_SUSFS' "$KSU_DIR/kernel/Kconfig" 2>/dev/null; then
-            echo "this KernelSU has no SUSFS config options; use a susfs branch (see branch list in the KernelSU step log)"
-            exit 1
-          fi
-          echo "KernelSU side already has SUSFS:"; grep -n 'KSU_SUSFS' "$KSU_DIR/kernel/Kconfig" | head -30
-
-          # kernel side
-          cp "$S"/50_add_susfs_in_kernel-4.9.patch .
-          patch -p1 --no-backup-if-mismatch < 50_add_susfs_in_kernel-4.9.patch || true
-
-          # known harmless reject on 4.9.227: only the #include context differs
-          if [ -f fs/proc/task_mmu.c.rej ]; then
-            grep -q 'susfs_def.h' fs/proc/task_mmu.c || \
-              sed -i '/#include <asm\/elf.h>/i #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n#include <linux/susfs_def.h>\n#endif\n' fs/proc/task_mmu.c
-            grep -n 'susfs_def.h' fs/proc/task_mmu.c
-            rm -f fs/proc/task_mmu.c.rej
-          fi
-
-          echo "== rejected hunks =="
-          find . -name '*.rej' | tee /tmp/rej.txt
-          if [ -s /tmp/rej.txt ]; then
-            while read -r f; do echo "---- $f"; cat "$f"; done < /tmp/rej.txt
-            echo "SUSFS patch failed, see rejects above"
-            exit 1
-          fi
-
-          F=arch/arm64/configs/${{ env.DEFCONFIG }}
-          sed -i '/^CONFIG_KSU_SUSFS/d;/^# CONFIG_KSU_SUSFS/d' $F
-          printf '%s\n' \
-            'CONFIG_KSU_SUSFS=y' \
-            'CONFIG_KSU_SUSFS_SUS_PATH=y' \
-            'CONFIG_KSU_SUSFS_SUS_MOUNT=y' \
-            'CONFIG_KSU_SUSFS_SUS_KSTAT=y' \
-            'CONFIG_KSU_SUSFS_SPOOF_UNAME=y' \
-            'CONFIG_KSU_SUSFS_ENABLE_LOG=y' \
-            'CONFIG_KSU_SUSFS_OPEN_REDIRECT=y' \
-            'CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y' \
-            'CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y' \
-            '# CONFIG_KSU_SUSFS_SUS_SU is not set' >> $F
-
-      - name: "Set build user/host"
-        working-directory: ${{ env.KERNELNAME }}
-        run: |
-          echo "== hardcoded user/host (before) =="
-          grep -rnI -i "eternyx\|LINUX_COMPILE_BY\|LINUX_COMPILE_HOST" Makefile scripts/mkcompile_h arch/arm64/Makefile 2>/dev/null || true
-          sed -i 's/^\(LINUX_COMPILE_BY=\).*/\1monirbd/; s/^\(LINUX_COMPILE_HOST=\).*/\1telegram/' scripts/mkcompile_h || true
-          echo "== (after) =="
-          grep -n "LINUX_COMPILE_BY\|LINUX_COMPILE_HOST" scripts/mkcompile_h || true
+          echo 'CONFIG_NOMOUNT=y' >> arch/arm64/configs/${{ env.DEFCONFIG }}
 
       - name: "Make defconfig"
         working-directory: ${{ env.KERNELNAME }}
@@ -423,12 +234,6 @@ jobs:
         run: |
           echo "PATH Variable: $PATH"
           make ${{ env.args }} ${{ env.DEFCONFIG }}
-
-      - name: "Verify SUSFS config"
-        working-directory: ${{ env.KERNELNAME }}
-        run: |
-          grep -E "^CONFIG_KSU|^CONFIG_NOMOUNT" ${{ env.OUT_DIR }}/.config || true
-          grep -q "^CONFIG_KSU_SUSFS=y" ${{ env.OUT_DIR }}/.config
 
       - name: dtc
         run: |
