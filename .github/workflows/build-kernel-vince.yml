@@ -219,6 +219,13 @@ jobs:
           echo 'CONFIG_LOCALVERSION="-Sleepy-Reforge-KSU"' >> $F
           printf '%s\n' 'CONFIG_KSU=y' 'CONFIG_KSU_TAMPER_SYSCALL_TABLE=y' '# CONFIG_KPROBES is not set' >> $F
 
+          # 4.9 has no __cleanup; GoblokSU's guarded_mutex_lock needs it
+          H=drivers/kernelsu/compat/kernel_compat.h
+          if ! grep -q 'define __cleanup' $H; then
+            sed -i '/define deferred_mutex_unlock/i #ifndef __cleanup\n#define __cleanup(fn) __attribute__((__cleanup__(fn)))\n#endif' $H
+          fi
+          grep -n -B1 -A2 '__cleanup' $H | head -20
+
       - name: "Integrate NoMount (built-in)"
         working-directory: ${{ env.KERNELNAME }}
         run: |
