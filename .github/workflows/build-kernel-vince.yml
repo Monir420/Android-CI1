@@ -70,7 +70,7 @@ jobs:
       matrix:
         repos: ${{ fromJSON(needs.Set-repos.outputs.repos) }}
     env:
-      TZ: Asia/Jakarta
+      TZ: Asia/Dhaka
       DEVICE: ${{ github.event.inputs.device }}
 
       WORKSPACE: ${{ github.workspace }}
@@ -212,11 +212,11 @@ jobs:
       - name: "Integrate KernelSU (syscall method)"
         working-directory: ${{ env.KERNELNAME }}
         run: |
-          curl -LSs "https://raw.githubusercontent.com/max-araf/DarkNightSu/main/kernel/setup.sh" | bash -s v9.3.0
+          curl -LSs "https://raw.githubusercontent.com/MasMasBertelur/GoblokSU/main/kernel/setup.sh" | bash -s main
           F=arch/arm64/configs/${{ env.DEFCONFIG }}
           sed -i '/^CONFIG_KPROBES=/d' $F
           sed -i '/^CONFIG_LOCALVERSION=/d' $F
-          echo 'CONFIG_LOCALVERSION="-Sleepy-Reboot-KSU"' >> $F
+          echo 'CONFIG_LOCALVERSION="-Sleepy-Reforge-KSU"' >> $F
           printf '%s\n' 'CONFIG_KSU=y' 'CONFIG_KSU_TAMPER_SYSCALL_TABLE=y' '# CONFIG_KPROBES is not set' >> $F
 
       - name: "Integrate NoMount (built-in)"
