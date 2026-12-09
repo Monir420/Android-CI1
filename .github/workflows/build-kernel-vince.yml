@@ -226,6 +226,12 @@ jobs:
           fi
           grep -n -B1 -A2 '__cleanup' $H | head -20
 
+          # GoblokSU: tamper hook calls functions only built under MANUAL_HOOK/SUSFS
+          for f in drivers/kernelsu/feature/sucompat.c drivers/kernelsu/runtime/ksud_integration.c; do
+            sed -i 's/^#ifdef CONFIG_KSU_MANUAL_HOOK/#if defined(CONFIG_KSU_MANUAL_HOOK) || defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE)/; s/^#if defined(CONFIG_KSU_SUSFS) || defined(CONFIG_KSU_MANUAL_HOOK)/#if defined(CONFIG_KSU_SUSFS) || defined(CONFIG_KSU_MANUAL_HOOK) || defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE)/' $f
+          done
+          grep -n "TAMPER_SYSCALL_TABLE" drivers/kernelsu/feature/sucompat.c drivers/kernelsu/runtime/ksud_integration.c
+
       - name: "Integrate NoMount (built-in)"
         working-directory: ${{ env.KERNELNAME }}
         run: |
