@@ -1,4 +1,4 @@
-name: "Build Kernel Boot Header test"
+name: "Build Kernel vince test"
 
 env:
   CONFIGURATION: "repos.json"
