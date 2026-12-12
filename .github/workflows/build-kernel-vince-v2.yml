@@ -1,4 +1,13 @@
-name: "Build Kernel Boot Header test"
+
+          default: 'vince'
+      defconfig:
+          description: 'defconfig target'
+          required: true
+          default: 'vince_defconfig'
+      kernelname:
+          description: 'Kernel name'
+          required: true
+       name: "Build Kernel Boot Header test"
 
 env:
   CONFIGURATION: "repos.json"
@@ -18,7 +27,7 @@ on:
       kernelname:
           description: 'Kernel name'
           required: true
-          default: 'Sleepy-Reforge'
+          default: 'Sleepy-Reborn'
       kernelrepo:
           description: 'Kernel source link'
           required: true
@@ -35,6 +44,10 @@ on:
           description: 'Anykernel source branch'
           required: true
           default: 'master'
+      nomount:
+          description: 'NoMount add korbo? (true/false)'
+          required: true
+          default: 'false'
 
 jobs:
   Set-repos:
@@ -58,7 +71,7 @@ jobs:
 
       - name: "Set builddate"
         id: generate-builddate
-        run: echo "builddate=$(date +'%Y%m%d')" >> $GITHUB_OUTPUT
+        run: echo "builddate=$(TZ=Asia/Dhaka date +'%Y%m%d')" >> $GITHUB_OUTPUT
 
   Build-Kernel:
     name: "Build kernel"
@@ -72,6 +85,9 @@ jobs:
         repos: ${{ fromJSON(needs.Set-repos.outputs.repos) }}
     env:
       TZ: Asia/Dhaka
+
+      # SUSFS support soho KernelSU commit (test kora)
+      KSU_COMMIT: 57d16ba6742c4b3832ae4db9f937f0ee23d6edd4
 
       WORKSPACE: ${{ github.workspace }}
 
@@ -90,6 +106,11 @@ jobs:
       useAnykernel: ${{ matrix.repos.AnyKernel3.use }}
       release: ${{ matrix.repos.AnyKernel3.release }}
     steps:
+      - name: "Checkout CI files (SUSFS patch)"
+        uses: actions/checkout@v4
+        with:
+          path: ci
+
       - name: "Install Dependency"
         run: |
           wget https://raw.githubusercontent.com/KanariaAlt/Android-CI/main/Common/Dependency.sh
@@ -217,23 +238,40 @@ jobs:
           # 1) download + run the official setup script (fails loudly on 404)
           curl -fLSs "https://raw.githubusercontent.com/MasMasBertelur/KernelSU/refs/heads/main/kernel/setup.sh" \
             -o "$RUNNER_TEMP/ksu-setup.sh"
-          bash "$RUNNER_TEMP/ksu-setup.sh" main
+          bash "$RUNNER_TEMP/ksu-setup.sh" "$KSU_COMMIT"
+          test "$(git -C KernelSU rev-parse HEAD)" = "$KSU_COMMIT" || { echo "::error::wrong KernelSU commit"; exit 1; }
 
           # 2) make sure the driver really got linked into the tree
           test -e drivers/kernelsu || { echo "::error::drivers/kernelsu missing after setup.sh"; exit 1; }
 
           # 3) defconfig: drop old/duplicate entries, then add ours
           F="arch/arm64/configs/${DEFCONFIG}"
-          sed -i -E '/^(# )?CONFIG_(KPROBES|KSU|KSU_TAMPER_SYSCALL_TABLE|LOCALVERSION)[= ]/d' "$F"
+          sed -i -E '/^(# )?CONFIG_(KPROBES|KSU|KSU_SUSFS|KSU_TAMPER_SYSCALL_TABLE|LOCALVERSION)[= ]/d' "$F"
           printf '\n' >> "$F"
           {
             echo "CONFIG_LOCALVERSION=\"-${KERNELNAME}-KSU\""
             echo "CONFIG_KSU=y"
+            echo "CONFIG_KSU_SUSFS=y"
             echo "CONFIG_KSU_TAMPER_SYSCALL_TABLE=y"
             echo "# CONFIG_KPROBES is not set"
           } >> "$F"
 
+      - name: "Apply SUSFS patch (4.9)"
+        working-directory: ${{ env.KERNELNAME }}
+        run: |
+          set -euo pipefail
+          git apply --verbose "$GITHUB_WORKSPACE/ci/patches/susfs-vince-4.9.patch"
+          test -f fs/susfs.c
+
+      - name: "Remove hardcoded Neophyte@Eternyx"
+        working-directory: ${{ env.KERNELNAME }}
+        run: |
+          set -euo pipefail
+          sed -i 's/echo Neophyte | /echo "$LINUX_COMPILE_BY" | /; s/echo Eternyx | /echo "$LINUX_COMPILE_HOST" | /' scripts/mkcompile_h
+          if grep -qE "Neophyte|Eternyx" scripts/mkcompile_h; then echo "::error::name still hardcoded"; exit 1; fi
+
       - name: "Integrate NoMount (built-in)"
+        if: ${{ github.event.inputs.nomount == 'true' }}
         working-directory: ${{ env.KERNELNAME }}
         run: |
           set -euo pipefail
@@ -255,7 +293,10 @@ jobs:
           echo "== verify KSU in generated .config =="
           grep -E '^CONFIG_KSU=y' "$OUT_DIR/.config"
           grep -E '^CONFIG_KSU_TAMPER_SYSCALL_TABLE=y' "$OUT_DIR/.config"
-          grep -E '^CONFIG_NOMOUNT=y' "$OUT_DIR/.config" || echo "::warning::CONFIG_NOMOUNT not set in .config"
+          grep -E '^CONFIG_KSU_SUSFS=y' "$OUT_DIR/.config"
+          if [ "${{ github.event.inputs.nomount }}" = "true" ]; then
+            grep -E '^CONFIG_NOMOUNT=y' "$OUT_DIR/.config" || echo "::warning::CONFIG_NOMOUNT not set in .config"
+          fi
           grep -E '^CONFIG_KPROBES=y' "$OUT_DIR/.config" && echo "::warning::KPROBES is still enabled" || true
 
       - name: "Build kernel"
@@ -266,31 +307,11 @@ jobs:
           echo "PATH Variable: $PATH"
           make ${{ env.args }}
 
-      - name: "Upload Image.gz-dtb"
-        uses: actions/upload-artifact@v4
-        env:
-          arch: ${{ steps.generate-args.outputs.ARCH }}
-        with:
-          name: Image.gz-dtb-${{ env.DEVICENAME }}-${{ env.KERNELNAME }}-${{ env.builddate }}
-          path: ${{ env.OUT_DIR }}/arch/${{ env.arch }}/boot/Image.gz-dtb
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: "Upload Image"
-        uses: actions/upload-artifact@v4
-        env:
-          arch: ${{ steps.generate-args.outputs.ARCH }}
-        with:
-          name: Image-${{ env.DEVICENAME }}-${{ env.KERNELNAME }}-${{ env.builddate }}
-          path: ${{ env.OUT_DIR }}/arch/${{ env.arch }}/boot/Image
-          if-no-files-found: ignore
-          retention-days: 7
-
       - name: "Pack AnyKernel3.zip"
         if: ${{ env.useAnykernel == 'true' }}
         env:
           arch: ${{ steps.generate-args.outputs.ARCH }}
-          anykernel: "${{ env.WORKSPACE }}/${{ env.DEVICENAME }}-${{ env.KERNELNAME }}_${{ env.builddate }}"
+          anykernel: "${{ env.WORKSPACE }}/${{ env.DEVICENAME }}-${{ env.KERNELNAME }}-4.9_${{ env.builddate }}"
         run: |
           set -euo pipefail
           ls -al
@@ -309,7 +330,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: ${{ env.useAnykernel == 'true' }}
         with:
-          name: "${{ env.DEVICENAME }}-${{ env.KERNELNAME }}_${{ env.builddate }}"
+          name: "${{ env.DEVICENAME }}-${{ env.KERNELNAME }}-4.9_${{ env.builddate }}"
           path: AnyKernel3/*
 
       - name: Create GitHub Release => (${{ env.builddate }})
@@ -318,5 +339,52 @@ jobs:
         if: ${{ env.useAnykernel == 'true' && env.release == 'true' }}
         with:
           tag_name: v${{ env.builddate }}.${{ github.run_number }}
-          files: "${{ env.WORKSPACE }}/${{ env.DEVICENAME }}-${{ env.KERNELNAME }}_${{ env.builddate }}.zip"
+          files: "${{ env.WORKSPACE }}/${{ env.DEVICENAME }}-${{ env.KERNELNAME }}-4.9_${{ env.builddate }}.zip"
+          generate_release_notes: true
+ then
+            grep -E '^CONFIG_NOMOUNT=y' "$OUT_DIR/.config" || echo "::warning::CONFIG_NOMOUNT not set in .config"
+          fi
+          grep -E '^CONFIG_KPROBES=y' "$OUT_DIR/.config" && echo "::warning::KPROBES is still enabled" || true
+
+      - name: "Build kernel"
+        working-directory: ${{ env.KERNELNAME }}
+        env:
+          args: ${{ steps.generate-args.outputs.args }}
+        run: |
+          echo "PATH Variable: $PATH"
+          make ${{ env.args }}
+
+      - name: "Pack AnyKernel3.zip"
+        if: ${{ env.useAnykernel == 'true' }}
+        env:
+          arch: ${{ steps.generate-args.outputs.ARCH }}
+          anykernel: "${{ env.WORKSPACE }}/${{ env.DEVICENAME }}-${{ env.KERNELNAME }}-4.9_${{ env.builddate }}"
+        run: |
+          set -euo pipefail
+          ls -al
+
+          BOOT="${{ env.OUT_DIR }}/arch/${{ env.arch }}/boot"
+          if   [ -e "$BOOT/Image.gz-dtb" ]; then cp -f "$BOOT/Image.gz-dtb" ./AnyKernel3/
+          elif [ -e "$BOOT/Image.gz" ];     then cp -f "$BOOT/Image.gz" ./AnyKernel3/
+          elif [ -e "$BOOT/Image" ];        then cp -f "$BOOT/Image" ./AnyKernel3/
+          else echo "::error::no kernel image found in $BOOT"; exit 1
+          fi
+
+          cd AnyKernel3/
+          zip -q -r "${{ env.anykernel }}.zip" *
+
+      - name: "Upload AnyKernel3 image => (${{ env.builddate }})"
+        uses: actions/upload-artifact@v4
+        if: ${{ env.useAnykernel == 'true' }}
+        with:
+          name: "${{ env.DEVICENAME }}-${{ env.KERNELNAME }}-4.9_${{ env.builddate }}"
+          path: AnyKernel3/*
+
+      - name: Create GitHub Release => (${{ env.builddate }})
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        if: ${{ env.useAnykernel == 'true' && env.release == 'true' }}
+        with:
+          tag_name: v${{ env.builddate }}.${{ github.run_number }}
+          files: "${{ env.WORKSPACE }}/${{ env.DEVICENAME }}-${{ env.KERNELNAME }}-4.9_${{ env.builddate }}.zip"
           generate_release_notes: true
