@@ -18,7 +18,7 @@ on:
       kernelname:
           description: 'Kernel name'
           required: true
-          default: 'Sleepy-Reforge'
+          default: 'Sleepy-Reborn'
       kernelrepo:
           description: 'Kernel source link'
           required: true
@@ -34,7 +34,7 @@ on:
       anykernelbranch:
           description: 'Anykernel source branch'
           required: true
-          default: 'master'
+          default: 'main'
       nomount:
           description: 'NoMount add korbo? (true/false)'
           required: true
