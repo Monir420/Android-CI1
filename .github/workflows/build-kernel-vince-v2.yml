@@ -78,7 +78,7 @@ jobs:
       TZ: Asia/Dhaka
 
       # SUSFS support soho KernelSU commit (test kora)
-      KSU_COMMIT: 57d16ba6742c4b3832ae4db9f937f0ee23d6edd4
+      KSU_COMMIT: eae46d4eed0a783f59a59c588d6b491093b77f06
 
       WORKSPACE: ${{ github.workspace }}
 
