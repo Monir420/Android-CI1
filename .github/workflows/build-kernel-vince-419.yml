@@ -264,17 +264,6 @@ jobs:
           git apply --verbose "$GITHUB_WORKSPACE/ci/patches/susfs-vince-4.19.patch"
           test -f fs/susfs.c
 
-      - name: "Vince only (disable other device trees)"
-        working-directory: ${{ env.KERNELNAME }}
-        run: |
-          set -euo pipefail
-          F="arch/arm64/configs/${EXTRACONFIG}"
-          # MIDO stays enabled: the audio driver needs its EXT_PA_MODE define
-          sed -i -E 's/^CONFIG_MACH_XIAOMI_(YSL|MARKW|SAKURA|TIFFANY)=y/CONFIG_MACH_XIAOMI_\1=n/' "$F"
-          # MAX98927 amp is used only by tiffany/sakura; its helper code is guarded by those, so it must go too
-          sed -i 's/^CONFIG_SND_SOC_MAX98927=y/CONFIG_SND_SOC_MAX98927=n/' "$F"
-          grep -E '^CONFIG_MACH_XIAOMI_' "$F"
-
       - name: "Integrate NoMount (built-in)"
         if: ${{ github.event.inputs.nomount == 'true' }}
         working-directory: ${{ env.KERNELNAME }}
@@ -300,7 +289,6 @@ jobs:
           grep -E '^CONFIG_KSU_TAMPER_SYSCALL_TABLE=y' "$OUT_DIR/.config"
           grep -E '^CONFIG_KSU_SUSFS=y' "$OUT_DIR/.config"
           grep -E '^CONFIG_MACH_XIAOMI_VINCE=y' "$OUT_DIR/.config"
-          grep -E '^# CONFIG_MACH_XIAOMI_YSL is not set' "$OUT_DIR/.config"
           if [ "${{ github.event.inputs.nomount }}" = "true" ]; then
             grep -E '^CONFIG_NOMOUNT=y' "$OUT_DIR/.config" || echo "::warning::CONFIG_NOMOUNT not set in .config"
           fi
@@ -318,7 +306,7 @@ jobs:
         if: ${{ env.useAnykernel == 'true' }}
         env:
           arch: ${{ steps.generate-args.outputs.ARCH }}
-          anykernel: "${{ env.WORKSPACE }}/${{ env.DEVICENAME }}-${{ env.KERNELNAME }}-4.9_${{ env.builddate }}"
+          anykernel: "${{ env.WORKSPACE }}/${{ env.DEVICENAME }}-${{ env.KERNELNAME }}-4.19_${{ env.builddate }}"
         run: |
           set -euo pipefail
           ls -al
@@ -337,7 +325,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: ${{ env.useAnykernel == 'true' }}
         with:
-          name: "${{ env.DEVICENAME }}-${{ env.KERNELNAME }}-4.9_${{ env.builddate }}"
+          name: "${{ env.DEVICENAME }}-${{ env.KERNELNAME }}-4.19_${{ env.builddate }}"
           path: AnyKernel3/*
 
       - name: Create GitHub Release => (${{ env.builddate }})
@@ -346,5 +334,5 @@ jobs:
         if: ${{ env.useAnykernel == 'true' && env.release == 'true' }}
         with:
           tag_name: v${{ env.builddate }}.${{ github.run_number }}
-          files: "${{ env.WORKSPACE }}/${{ env.DEVICENAME }}-${{ env.KERNELNAME }}-4.9_${{ env.builddate }}.zip"
+          files: "${{ env.WORKSPACE }}/${{ env.DEVICENAME }}-${{ env.KERNELNAME }}-4.19_${{ env.builddate }}.zip"
           generate_release_notes: true
