@@ -1,13 +1,4 @@
-
-          default: 'vince'
-      defconfig:
-          description: 'defconfig target'
-          required: true
-          default: 'vince_defconfig'
-      kernelname:
-          description: 'Kernel name'
-          required: true
-       name: "Build Kernel Boot Header test"
+name: "Build Kernel Boot Header test"
 
 env:
   CONFIGURATION: "repos.json"
@@ -295,53 +286,6 @@ jobs:
           grep -E '^CONFIG_KSU_TAMPER_SYSCALL_TABLE=y' "$OUT_DIR/.config"
           grep -E '^CONFIG_KSU_SUSFS=y' "$OUT_DIR/.config"
           if [ "${{ github.event.inputs.nomount }}" = "true" ]; then
-            grep -E '^CONFIG_NOMOUNT=y' "$OUT_DIR/.config" || echo "::warning::CONFIG_NOMOUNT not set in .config"
-          fi
-          grep -E '^CONFIG_KPROBES=y' "$OUT_DIR/.config" && echo "::warning::KPROBES is still enabled" || true
-
-      - name: "Build kernel"
-        working-directory: ${{ env.KERNELNAME }}
-        env:
-          args: ${{ steps.generate-args.outputs.args }}
-        run: |
-          echo "PATH Variable: $PATH"
-          make ${{ env.args }}
-
-      - name: "Pack AnyKernel3.zip"
-        if: ${{ env.useAnykernel == 'true' }}
-        env:
-          arch: ${{ steps.generate-args.outputs.ARCH }}
-          anykernel: "${{ env.WORKSPACE }}/${{ env.DEVICENAME }}-${{ env.KERNELNAME }}-4.9_${{ env.builddate }}"
-        run: |
-          set -euo pipefail
-          ls -al
-
-          BOOT="${{ env.OUT_DIR }}/arch/${{ env.arch }}/boot"
-          if   [ -e "$BOOT/Image.gz-dtb" ]; then cp -f "$BOOT/Image.gz-dtb" ./AnyKernel3/
-          elif [ -e "$BOOT/Image.gz" ];     then cp -f "$BOOT/Image.gz" ./AnyKernel3/
-          elif [ -e "$BOOT/Image" ];        then cp -f "$BOOT/Image" ./AnyKernel3/
-          else echo "::error::no kernel image found in $BOOT"; exit 1
-          fi
-
-          cd AnyKernel3/
-          zip -q -r "${{ env.anykernel }}.zip" *
-
-      - name: "Upload AnyKernel3 image => (${{ env.builddate }})"
-        uses: actions/upload-artifact@v4
-        if: ${{ env.useAnykernel == 'true' }}
-        with:
-          name: "${{ env.DEVICENAME }}-${{ env.KERNELNAME }}-4.9_${{ env.builddate }}"
-          path: AnyKernel3/*
-
-      - name: Create GitHub Release => (${{ env.builddate }})
-        continue-on-error: true
-        uses: softprops/action-gh-release@v2
-        if: ${{ env.useAnykernel == 'true' && env.release == 'true' }}
-        with:
-          tag_name: v${{ env.builddate }}.${{ github.run_number }}
-          files: "${{ env.WORKSPACE }}/${{ env.DEVICENAME }}-${{ env.KERNELNAME }}-4.9_${{ env.builddate }}.zip"
-          generate_release_notes: true
- then
             grep -E '^CONFIG_NOMOUNT=y' "$OUT_DIR/.config" || echo "::warning::CONFIG_NOMOUNT not set in .config"
           fi
           grep -E '^CONFIG_KPROBES=y' "$OUT_DIR/.config" && echo "::warning::KPROBES is still enabled" || true
