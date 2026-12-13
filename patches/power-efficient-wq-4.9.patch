@@ -1,0 +1,431 @@
+diff --git a/block/blk-core.c b/block/blk-core.c
+index 0d5edebde..10d799f31 100644
+--- a/block/blk-core.c
++++ b/block/blk-core.c
+@@ -3591,7 +3591,8 @@ int __init blk_dev_init(void)
+ 
+ 	/* used for unplugging and affects IO latency/throughput - HIGHPRI */
+ 	kblockd_workqueue = alloc_workqueue("kblockd",
+-					    WQ_MEM_RECLAIM | WQ_HIGHPRI, 0);
++					    WQ_MEM_RECLAIM | WQ_HIGHPRI |
++					    WQ_POWER_EFFICIENT, 0);
+ 	if (!kblockd_workqueue)
+ 		panic("Failed to create kblockd\n");
+ 
+diff --git a/drivers/gpu/drm/drm_probe_helper.c b/drivers/gpu/drm/drm_probe_helper.c
+index 5a6331b60..5c6286135 100644
+--- a/drivers/gpu/drm/drm_probe_helper.c
++++ b/drivers/gpu/drm/drm_probe_helper.c
+@@ -159,7 +159,8 @@ void drm_kms_helper_poll_enable_locked(struct drm_device *dev)
+ 	}
+ 
+ 	if (poll)
+-		schedule_delayed_work(&dev->mode_config.output_poll_work, delay);
++		queue_delayed_work(system_power_efficient_wq, 
++				   &dev->mode_config.output_poll_work, delay);
+ }
+ EXPORT_SYMBOL(drm_kms_helper_poll_enable_locked);
+ 
+@@ -274,8 +275,8 @@ int drm_helper_probe_single_connector_modes(struct drm_connector *connector,
+ 		 */
+ 		dev->mode_config.delayed_event = true;
+ 		if (dev->mode_config.poll_enabled)
+-			schedule_delayed_work(&dev->mode_config.output_poll_work,
+-					      0);
++			queue_delayed_work(system_power_efficient_wq, 
++					   &dev->mode_config.output_poll_work, 0);
+ 	}
+ 
+ 	/* Re-enable polling in case the global poll config changed. */
+@@ -463,7 +464,8 @@ static void output_poll_execute(struct work_struct *work)
+ 		drm_kms_helper_hotplug_event(dev);
+ 
+ 	if (repoll)
+-		schedule_delayed_work(delayed_work, DRM_OUTPUT_POLL_PERIOD);
++		queue_delayed_work(system_power_efficient_wq,
++				   delayed_work, DRM_OUTPUT_POLL_PERIOD);
+ }
+ 
+ /**
+diff --git a/drivers/gpu/drm/msm/sde/sde_connector.c b/drivers/gpu/drm/msm/sde/sde_connector.c
+index 9ef04a800..5f908c0c3 100644
+--- a/drivers/gpu/drm/msm/sde/sde_connector.c
++++ b/drivers/gpu/drm/msm/sde/sde_connector.c
+@@ -442,7 +442,7 @@ void sde_connector_schedule_status_work(struct drm_connector *connector,
+ 				c_conn->esd_status_interval :
+ 					STATUS_CHECK_INTERVAL_MS;
+ 			/* Schedule ESD status check */
+-			schedule_delayed_work(&c_conn->status_work,
++			queue_delayed_work(system_power_efficient_wq, &c_conn->status_work,
+ 				msecs_to_jiffies(interval));
+ 			c_conn->esd_status_check = true;
+ 		} else {
+@@ -1965,7 +1965,7 @@ static void sde_connector_check_status_work(struct work_struct *work)
+ 		/* If debugfs property is not set then take default value */
+ 		interval = conn->esd_status_interval ?
+ 			conn->esd_status_interval : STATUS_CHECK_INTERVAL_MS;
+-		schedule_delayed_work(&conn->status_work,
++		queue_delayed_work(system_power_efficient_wq, &conn->status_work,
+ 			msecs_to_jiffies(interval));
+ 		return;
+ 	}
+diff --git a/drivers/platform/msm/ipa/ipa_clients/rndis_ipa.c b/drivers/platform/msm/ipa/ipa_clients/rndis_ipa.c
+index 286e90e91..dc0396bb1 100644
+--- a/drivers/platform/msm/ipa/ipa_clients/rndis_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_clients/rndis_ipa.c
+@@ -1503,7 +1503,7 @@ static void rndis_ipa_xmit_error(struct sk_buff *skb)
+ 	delay_jiffies = msecs_to_jiffies(
+ 		rndis_ipa_ctx->error_msec_sleep_time + rand_dealy_msec);
+ 
+-	retval = schedule_delayed_work(
++	retval = queue_delayed_work(system_power_efficient_wq, 
+ 		&rndis_ipa_ctx->xmit_error_delayed_work, delay_jiffies);
+ 	if (!retval) {
+ 		RNDIS_IPA_ERROR("fail to schedule delayed work\n");
+diff --git a/drivers/platform/msm/ipa/ipa_rm.c b/drivers/platform/msm/ipa/ipa_rm.c
+index 914028c24..68658eb82 100644
+--- a/drivers/platform/msm/ipa/ipa_rm.c
++++ b/drivers/platform/msm/ipa/ipa_rm.c
+@@ -512,7 +512,7 @@ int ipa_rm_request_resource_with_timer(enum ipa_rm_resource_name resource_name)
+ 	release_work->needed_bw = 0;
+ 	release_work->dec_usage_count = false;
+ 	INIT_DELAYED_WORK(&release_work->work, delayed_release_work_func);
+-	schedule_delayed_work(&release_work->work,
++	queue_delayed_work(system_power_efficient_wq, &release_work->work,
+ 			msecs_to_jiffies(IPA_RM_RELEASE_DELAY_IN_MSEC));
+ 	result = 0;
+ bail:
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+index 17f22f189..6fae7aac2 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+@@ -2852,7 +2852,8 @@ static void tethering_stats_poll_queue(struct work_struct *work)
+ 
+ 	/* Schedule again only if there's an active polling interval */
+ 	if (ipa3_rmnet_ctx.polling_interval != 0)
+-		schedule_delayed_work(&ipa_tether_stats_poll_wakequeue_work,
++		queue_delayed_work(system_power_efficient_wq, 
++			&ipa_tether_stats_poll_wakequeue_work,
+ 			msecs_to_jiffies(ipa3_rmnet_ctx.polling_interval*1000));
+ }
+ 
+@@ -2946,7 +2947,8 @@ int rmnet_ipa3_poll_tethering_stats(struct wan_ioctl_poll_tethering_stats *data)
+ 		return 0;
+ 	}
+ 
+-	schedule_delayed_work(&ipa_tether_stats_poll_wakequeue_work, 0);
++	queue_delayed_work(system_power_efficient_wq, 
++						&ipa_tether_stats_poll_wakequeue_work, 0);
+ 	return 0;
+ }
+ 
+diff --git a/drivers/soc/qcom/glink.c b/drivers/soc/qcom/glink.c
+index c976f1711..cf8a096ca 100644
+--- a/drivers/soc/qcom/glink.c
++++ b/drivers/soc/qcom/glink.c
+@@ -5832,7 +5832,7 @@ static void glink_pm_qos_unvote(struct glink_core_xprt_ctx *xprt_ptr)
+ 	xprt_ptr->tx_path_activity = false;
+ 	if (xprt_ptr->qos_req_active) {
+ 		GLINK_PERF("%s: qos unvote\n", __func__);
+-		schedule_delayed_work(&xprt_ptr->pm_qos_work,
++		queue_delayed_work(system_power_efficient_wq, &xprt_ptr->pm_qos_work,
+ 				msecs_to_jiffies(GLINK_PM_QOS_HOLDOFF_MS));
+ 	}
+ }
+diff --git a/drivers/soc/qcom/wcnss/wcnss_wlan.c b/drivers/soc/qcom/wcnss/wcnss_wlan.c
+index 163437309..896c7d075 100644
+--- a/drivers/soc/qcom/wcnss/wcnss_wlan.c
++++ b/drivers/soc/qcom/wcnss/wcnss_wlan.c
+@@ -1317,7 +1317,7 @@ static void wcnss_smd_notify_event(void *data, unsigned int event)
+ 		schedule_work(&penv->wcnssctrl_version_work);
+ 		schedule_work(&penv->wcnss_pm_config_work);
+ 		cancel_delayed_work(&penv->wcnss_pm_qos_del_req);
+-		schedule_delayed_work(&penv->wcnss_pm_qos_del_req, 0);
++		queue_delayed_work(system_power_efficient_wq, &penv->wcnss_pm_qos_del_req, 0);
+ 		if (penv->wlan_config.is_pronto_vadc && (penv->vadc_dev))
+ 			schedule_work(&penv->wcnss_vadc_work);
+ 		break;
+@@ -2000,7 +2000,7 @@ static void wcnss_notify_vbat(enum qpnp_tm_state state, void *ctx)
+ 	if (rc)
+ 		wcnss_log(ERR, "%s: tm setup failed: %d\n", __func__, rc);
+ 	else
+-		schedule_delayed_work(&penv->vbatt_work,
++		queue_delayed_work(system_power_efficient_wq, &penv->vbatt_work,
+ 				      msecs_to_jiffies(2000));
+ 
+ 	mutex_unlock(&penv->vbat_monitor_mutex);
+@@ -3454,7 +3454,7 @@ static int wcnss_notif_cb(struct notifier_block *this, unsigned long code,
+ 	} else if ((code == SUBSYS_BEFORE_SHUTDOWN && data && data->crashed) ||
+ 			code == SUBSYS_SOC_RESET) {
+ 		wcnss_disable_pc_add_req();
+-		schedule_delayed_work(&penv->wcnss_pm_qos_del_req,
++		queue_delayed_work(system_power_efficient_wq, &penv->wcnss_pm_qos_del_req,
+ 				      msecs_to_jiffies(WCNSS_PM_QOS_TIMEOUT));
+ 		penv->is_shutdown = 1;
+ 		wcnss_log_debug_regs_on_bite();
+@@ -3466,7 +3466,7 @@ static int wcnss_notif_cb(struct notifier_block *this, unsigned long code,
+ 		wcnss_disable_pc_remove_req();
+ 	} else if (code == SUBSYS_BEFORE_SHUTDOWN) {
+ 		wcnss_disable_pc_add_req();
+-		schedule_delayed_work(&penv->wcnss_pm_qos_del_req,
++		queue_delayed_work(system_power_efficient_wq, &penv->wcnss_pm_qos_del_req,
+ 				      msecs_to_jiffies(WCNSS_PM_QOS_TIMEOUT));
+ 		penv->is_shutdown = 1;
+ 	} else if (code == SUBSYS_AFTER_POWERUP) {
+diff --git a/drivers/thermal/qpnp-temp-alarm.c b/drivers/thermal/qpnp-temp-alarm.c
+index e9ae4b631..4d7a82b91 100644
+--- a/drivers/thermal/qpnp-temp-alarm.c
++++ b/drivers/thermal/qpnp-temp-alarm.c
+@@ -347,7 +347,7 @@ static irqreturn_t qpnp_tm_isr(int irq, void *data)
+ {
+ 	struct qpnp_tm_chip *chip = data;
+ 
+-	schedule_delayed_work(&chip->irq_work,
++	queue_delayed_work(system_power_efficient_wq, &chip->irq_work,
+ 			msecs_to_jiffies(STATUS_REGISTER_DELAY_MS) + 1);
+ 
+ 	return IRQ_HANDLED;
+diff --git a/drivers/thermal/thermal_core.c b/drivers/thermal/thermal_core.c
+index 598558b2c..288e04903 100755
+--- a/drivers/thermal/thermal_core.c
++++ b/drivers/thermal/thermal_core.c
+@@ -401,11 +401,12 @@ static void thermal_zone_device_set_polling(struct workqueue_struct *queue,
+ 					    int delay)
+ {
+ 	if (delay > 1000)
+-		mod_delayed_work(queue, &tz->poll_queue,
++		mod_delayed_work(system_freezable_power_efficient_wq,
++				 &tz->poll_queue,
+ 				 round_jiffies(msecs_to_jiffies(delay)));
+ 	else if (delay)
+-		mod_delayed_work(queue, &tz->poll_queue,
+-				 msecs_to_jiffies(delay));
++		mod_delayed_work(system_freezable_power_efficient_wq,
++				 &tz->poll_queue, msecs_to_jiffies(delay));
+ 	else
+ 		cancel_delayed_work(&tz->poll_queue);
+ }
+diff --git a/mm/vmstat.c b/mm/vmstat.c
+index 6f0061d05..5d954d5f5 100644
+--- a/mm/vmstat.c
++++ b/mm/vmstat.c
+@@ -1702,7 +1702,7 @@ static void vmstat_shepherd(struct work_struct *w)
+ 	}
+ 	put_online_cpus();
+ 
+-	schedule_delayed_work(&shepherd,
++	queue_delayed_work(system_power_efficient_wq, &shepherd,
+ 		round_jiffies_relative(sysctl_stat_interval));
+ }
+ 
+@@ -1715,7 +1715,7 @@ static void __init start_shepherd_timer(void)
+ 			vmstat_update);
+ 
+ 	vmstat_wq = alloc_workqueue("vmstat", WQ_FREEZABLE|WQ_MEM_RECLAIM, 0);
+-	schedule_delayed_work(&shepherd,
++	queue_delayed_work(system_power_efficient_wq, &shepherd,
+ 		round_jiffies_relative(sysctl_stat_interval));
+ }
+ 
+diff --git a/techpack/audio/asoc/codecs/msm_sdw/msm_sdw_cdc.c b/techpack/audio/asoc/codecs/msm_sdw/msm_sdw_cdc.c
+index 1fbf69548..a4ac93c64 100644
+--- a/techpack/audio/asoc/codecs/msm_sdw/msm_sdw_cdc.c
++++ b/techpack/audio/asoc/codecs/msm_sdw/msm_sdw_cdc.c
+@@ -376,7 +376,7 @@ static int __msm_sdw_reg_read(struct msm_sdw_priv *msm_sdw, unsigned short reg,
+ 			((u8 *)dest)[i] = temp;
+ 		}
+ 		msm_sdw->int_mclk1_enabled = true;
+-		schedule_delayed_work(&msm_sdw->disable_int_mclk1_work, 50);
++		queue_delayed_work(system_power_efficient_wq, &msm_sdw->disable_int_mclk1_work, 50);
+ 		goto unlock_exit;
+ 	}
+ 	for (i = 0; i < bytes; i++)  {
+@@ -419,7 +419,7 @@ static int __msm_sdw_reg_write(struct msm_sdw_priv *msm_sdw, unsigned short reg,
+ 			ret = msm_sdw_ahb_write_device(msm_sdw, reg + (4 * i),
+ 						       &((u8 *)src)[i]);
+ 		msm_sdw->int_mclk1_enabled = true;
+-		schedule_delayed_work(&msm_sdw->disable_int_mclk1_work, 50);
++		queue_delayed_work(system_power_efficient_wq, &msm_sdw->disable_int_mclk1_work, 50);
+ 		goto unlock_exit;
+ 	}
+ 	for (i = 0; i < bytes; i++)
+diff --git a/techpack/audio/asoc/codecs/sdm660_cdc/msm-digital-cdc.c b/techpack/audio/asoc/codecs/sdm660_cdc/msm-digital-cdc.c
+index 8519e67ec..3fa3a1f4b 100644
+--- a/techpack/audio/asoc/codecs/sdm660_cdc/msm-digital-cdc.c
++++ b/techpack/audio/asoc/codecs/sdm660_cdc/msm-digital-cdc.c
+@@ -147,7 +147,7 @@ static int msm_digcdc_clock_control(bool flag)
+ 			}
+ 			pr_debug("enabled digital codec core clk\n");
+ 			atomic_set(&pdata->int_mclk0_enabled, true);
+-			schedule_delayed_work(&pdata->disable_int_mclk0_work,
++			queue_delayed_work(system_power_efficient_wq,&pdata->disable_int_mclk0_work,
+ 					      50);
+ 		}
+ 	} else {
+@@ -1017,13 +1017,13 @@ static int msm_dig_cdc_codec_enable_dec(struct snd_soc_dapm_widget *w,
+ 		/* enable HPF */
+ 		snd_soc_update_bits(codec, tx_mux_ctl_reg, 0x08, 0x00);
+ 
+-		schedule_delayed_work(
++		queue_delayed_work(system_power_efficient_wq,
+ 			    &msm_dig_cdc->tx_mute_dwork[decimator - 1].dwork,
+ 			    msecs_to_jiffies(tx_unmute_delay));
+ 		if (tx_hpf_work[decimator - 1].tx_hpf_cut_of_freq !=
+ 				CF_MIN_3DB_150HZ) {
+ 
+-			schedule_delayed_work(&tx_hpf_work[decimator - 1].dwork,
++			queue_delayed_work(system_power_efficient_wq, &tx_hpf_work[decimator - 1].dwork,
+ 					msecs_to_jiffies(300));
+ 		}
+ 		/* apply the digital gain after the decimator is enabled*/
+diff --git a/techpack/audio/asoc/codecs/wcd-mbhc-v2.c b/techpack/audio/asoc/codecs/wcd-mbhc-v2.c
+index 1069d961f..ccef9319a 100644
+--- a/techpack/audio/asoc/codecs/wcd-mbhc-v2.c
++++ b/techpack/audio/asoc/codecs/wcd-mbhc-v2.c
+@@ -1154,7 +1154,7 @@ static irqreturn_t wcd_mbhc_btn_press_handler(int irq, void *data)
+ 	}
+ 	mbhc->buttons_pressed |= mask;
+ 	mbhc->mbhc_cb->lock_sleep(mbhc, true);
+-	if (schedule_delayed_work(&mbhc->mbhc_btn_dwork,
++	if (queue_delayed_work(system_power_efficient_wq, &mbhc->mbhc_btn_dwork,
+ 				msecs_to_jiffies(400)) == 0) {
+ 		WARN(1, "Button pressed twice without release event\n");
+ 		mbhc->mbhc_cb->lock_sleep(mbhc, false);
+@@ -1796,7 +1796,7 @@ int wcd_mbhc_start(struct wcd_mbhc *mbhc, struct wcd_mbhc_config *mbhc_cfg)
+ 		rc = wcd_mbhc_initialise(mbhc);
+ 	} else {
+ 		if (!mbhc->mbhc_fw || !mbhc->mbhc_cal)
+-			schedule_delayed_work(&mbhc->mbhc_firmware_dwork,
++			queue_delayed_work(system_power_efficient_wq, &mbhc->mbhc_firmware_dwork,
+ 				      usecs_to_jiffies(FW_READ_TIMEOUT));
+ 		else
+ 			pr_err("%s: Skipping to read mbhc fw, 0x%pK %pK\n",
+diff --git a/techpack/audio/asoc/codecs/wcd-spi.c b/techpack/audio/asoc/codecs/wcd-spi.c
+index bb9333485..9d1148de4 100644
+--- a/techpack/audio/asoc/codecs/wcd-spi.c
++++ b/techpack/audio/asoc/codecs/wcd-spi.c
+@@ -694,7 +694,7 @@ static int wcd_spi_clk_ctrl(struct spi_device *spi,
+ 		 * flags.
+ 		 */
+ 		if (flags == WCD_SPI_CLK_FLAG_DELAYED) {
+-			schedule_delayed_work(&wcd_spi->clk_dwork,
++			queue_delayed_work(system_power_efficient_wq, &wcd_spi->clk_dwork,
+ 				msecs_to_jiffies(WCD_SPI_CLK_OFF_TIMER_MS));
+ 		} else {
+ 			ret = wcd_spi_clk_disable(spi);
+diff --git a/techpack/audio/asoc/codecs/wcd9335.c b/techpack/audio/asoc/codecs/wcd9335.c
+index d8c4ca06c..964ee8f3f 100644
+--- a/techpack/audio/asoc/codecs/wcd9335.c
++++ b/techpack/audio/asoc/codecs/wcd9335.c
+@@ -4155,7 +4155,7 @@ static int tasha_codec_enable_spk_anc(struct snd_soc_dapm_widget *w,
+ 	switch (event) {
+ 	case SND_SOC_DAPM_PRE_PMU:
+ 		ret = tasha_codec_enable_anc(w, kcontrol, event);
+-		schedule_delayed_work(&tasha->spk_anc_dwork.dwork,
++		queue_delayed_work(system_power_efficient_wq, &tasha->spk_anc_dwork.dwork,
+ 				      msecs_to_jiffies(spk_anc_en_delay));
+ 		break;
+ 	case SND_SOC_DAPM_POST_PMD:
+@@ -5758,11 +5758,11 @@ static int tasha_codec_enable_dec(struct snd_soc_dapm_widget *w,
+ 			snd_soc_write(codec, WCD9335_MBHC_ZDET_RAMP_CTL, 0x03);
+ 		}
+ 		/* schedule work queue to Remove Mute */
+-		schedule_delayed_work(&tasha->tx_mute_dwork[decimator].dwork,
++		queue_delayed_work(system_power_efficient_wq, &tasha->tx_mute_dwork[decimator].dwork,
+ 				      msecs_to_jiffies(tx_unmute_delay));
+ 		if (tasha->tx_hpf_work[decimator].hpf_cut_off_freq !=
+ 							CF_MIN_3DB_150HZ)
+-			schedule_delayed_work(
++			queue_delayed_work(system_power_efficient_wq, 
+ 					&tasha->tx_hpf_work[decimator].dwork,
+ 					msecs_to_jiffies(300));
+ 		/* apply gain after decimator is enabled */
+@@ -12042,7 +12042,7 @@ static int tasha_dig_core_power_collapse(struct tasha_priv *tasha,
+ 
+ 	if (req_state == POWER_COLLAPSE) {
+ 		if (tasha->power_active_ref == 0) {
+-			schedule_delayed_work(&tasha->power_gate_work,
++			queue_delayed_work(system_power_efficient_wq, &tasha->power_gate_work,
+ 			msecs_to_jiffies(dig_core_collapse_timer * 1000));
+ 		}
+ 	} else if (req_state == POWER_RESUME) {
+diff --git a/techpack/audio/asoc/codecs/wcd934x/wcd934x.c b/techpack/audio/asoc/codecs/wcd934x/wcd934x.c
+index c800e95b6..77f84a08f 100644
+--- a/techpack/audio/asoc/codecs/wcd934x/wcd934x.c
++++ b/techpack/audio/asoc/codecs/wcd934x/wcd934x.c
+@@ -2092,7 +2092,7 @@ static int tavil_codec_enable_spkr_anc(struct snd_soc_dapm_widget *w,
+ 	switch (event) {
+ 	case SND_SOC_DAPM_PRE_PMU:
+ 		ret = tavil_codec_enable_anc(w, kcontrol, event);
+-		schedule_delayed_work(&tavil->spk_anc_dwork.dwork,
++		queue_delayed_work(system_power_efficient_wq, &tavil->spk_anc_dwork.dwork,
+ 				      msecs_to_jiffies(spk_anc_en_delay));
+ 		break;
+ 	case SND_SOC_DAPM_POST_PMD:
+@@ -4459,11 +4459,11 @@ static int tavil_codec_enable_dec(struct snd_soc_dapm_widget *w,
+ 			snd_soc_update_bits(codec, hpf_gate_reg, 0x02, 0x00);
+ 		}
+ 		/* schedule work queue to Remove Mute */
+-		schedule_delayed_work(&tavil->tx_mute_dwork[decimator].dwork,
++		queue_delayed_work(system_power_efficient_wq, &tavil->tx_mute_dwork[decimator].dwork,
+ 				      msecs_to_jiffies(tx_unmute_delay));
+ 		if (tavil->tx_hpf_work[decimator].hpf_cut_off_freq !=
+ 							CF_MIN_3DB_150HZ)
+-			schedule_delayed_work(
++			queue_delayed_work(system_power_efficient_wq,
+ 					&tavil->tx_hpf_work[decimator].dwork,
+ 					msecs_to_jiffies(300));
+ 		/* apply gain after decimator is enabled */
+@@ -8996,7 +8996,7 @@ static int tavil_dig_core_power_collapse(struct tavil_priv *tavil,
+ 
+ 	if (req_state == POWER_COLLAPSE) {
+ 		if (tavil->power_active_ref == 0) {
+-			schedule_delayed_work(&tavil->power_gate_work,
++			queue_delayed_work(system_power_efficient_wq, &tavil->power_gate_work,
+ 			msecs_to_jiffies(dig_core_collapse_timer * 1000));
+ 		}
+ 	} else if (req_state == POWER_RESUME) {
+diff --git a/techpack/audio/asoc/codecs/wsa881x.c b/techpack/audio/asoc/codecs/wsa881x.c
+index 5d0a15a7b..828dd22c2 100644
+--- a/techpack/audio/asoc/codecs/wsa881x.c
++++ b/techpack/audio/asoc/codecs/wsa881x.c
+@@ -917,7 +917,7 @@ static void wsa881x_ocp_ctl_work(struct work_struct *work)
+ 	else
+ 		snd_soc_update_bits(codec, WSA881X_SPKR_OCP_CTL, 0xC0, 0xC0);
+ 
+-	schedule_delayed_work(&wsa881x->ocp_ctl_work,
++	queue_delayed_work(system_power_efficient_wq, &wsa881x->ocp_ctl_work,
+ 			msecs_to_jiffies(wsa881x_ocp_poll_timer_sec * 1000));
+ }
+ 
+@@ -972,7 +972,7 @@ static int wsa881x_spkr_pa_event(struct snd_soc_dapm_widget *w,
+ 					    0x07, 0x01);
+ 			wsa881x_visense_adc_ctrl(codec, ENABLE);
+ 		}
+-		schedule_delayed_work(&wsa881x->ocp_ctl_work,
++		queue_delayed_work(system_power_efficient_wq, &wsa881x->ocp_ctl_work,
+ 			msecs_to_jiffies(WSA881X_OCP_CTL_TIMER_SEC * 1000));
+ 		/* Force remove group */
+ 		swr_remove_from_group(wsa881x->swr_slave,
+diff --git a/techpack/audio/dsp/avtimer.c b/techpack/audio/dsp/avtimer.c
+index 2694971d2..ee1076187 100644
+--- a/techpack/audio/dsp/avtimer.c
++++ b/techpack/audio/dsp/avtimer.c
+@@ -127,7 +127,7 @@ static int32_t aprv2_core_fn_q(struct apr_client_data *data, void *priv)
+ 		avtimer.core_handle_q = NULL;
+ 		avtimer.avtimer_open_cnt = 0;
+ 		atomic_set(&avtimer.adsp_ready, 0);
+-		schedule_delayed_work(&avtimer.ssr_dwork,
++		queue_delayed_work(system_power_efficient_wq, &avtimer.ssr_dwork,
+ 				  msecs_to_jiffies(SSR_WAKETIME));
+ 		break;
+ 	}
+@@ -301,7 +301,7 @@ static void reset_work(struct work_struct *work)
+ 	}
+ 	pr_debug("%s:Q6 not ready-retry after sometime\n", __func__);
+ 	if (--avtimer.num_retries > 0) {
+-		schedule_delayed_work(&avtimer.ssr_dwork,
++		queue_delayed_work(system_power_efficient_wq, &avtimer.ssr_dwork,
+ 			  msecs_to_jiffies(Q6_READY_RETRY));
+ 	} else {
+ 		pr_err("%s: Q6 failed responding after multiple retries\n",
