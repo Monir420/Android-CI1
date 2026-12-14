@@ -1,4 +1,4 @@
-name: "Build Kernel Boot Header v2d"
+name: "Build Kernel Boot Header v3c"
 
 env:
   CONFIGURATION: "repos.json"
@@ -22,11 +22,11 @@ on:
       kernelrepo:
           description: 'Kernel source link'
           required: true
-          default: 'https://github.com/Monir420/kernel_xiaomi_vince'
+          default: 'https://github.com/neophyteprjkt/kernel_xiaomi_vince'
       kernelbranch:
           description: 'Kernel source branch'
           required: true
-          default: 'rebase'
+          default: 'main'
       anykernelrepo:
           description: 'Anykernel source link'
           required: true
@@ -35,30 +35,10 @@ on:
           description: 'Anykernel source branch'
           required: true
           default: 'master'
-      powerwq:
-          description: 'Power-efficient workqueue patch (battery) add korbo? (true/false)'
-          required: true
-          default: 'true'
-      cpuuv:
-          description: 'CPU undervolt mV (0 = off, max 80; start with 20, author used 70)'
-          required: true
-          default: '20'
-      cma32:
-          description: 'CMA 20 MiB -> 32 MiB (true/false)'
-          required: true
-          default: 'true'
-      rootwait5:
-          description: 'rootwait poll 100ms -> 5ms (true/false)'
-          required: true
-          default: 'true'
-      prlmk:
-          description: 'PRLMK (replaces LMK, turns PSI off) (true/false)'
-          required: true
-          default: 'false'
       nomount:
           description: 'NoMount add korbo? (true/false)'
           required: true
-          default: 'false'
+          default: 'true'
 
 jobs:
   Set-repos:
@@ -271,94 +251,8 @@ jobs:
         working-directory: ${{ env.KERNELNAME }}
         run: |
           set -euo pipefail
-          git apply --verbose "$GITHUB_WORKSPACE/ci/patches/susfs-vince-4.9.patch"
+          git apply --verbose "$GITHUB_WORKSPACE/ci/patches/susfs-vince-4.9.391.patch"
           test -f fs/susfs.c
-
-      - name: "Apply power-efficient workqueue patch (battery)"
-        if: ${{ github.event.inputs.powerwq == 'true' }}
-        working-directory: ${{ env.KERNELNAME }}
-        run: |
-          set -euo pipefail
-          git apply --whitespace=nowarn --verbose "$GITHUB_WORKSPACE/ci/patches/power-efficient-wq-4.9.patch"
-          grep -q system_power_efficient_wq drivers/thermal/thermal_core.c || grep -q system_freezable_power_efficient_wq drivers/thermal/thermal_core.c
-
-      - name: "CPU undervolt (battery, open-loop -N mV)"
-        if: ${{ github.event.inputs.cpuuv != '0' }}
-        working-directory: ${{ env.KERNELNAME }}
-        env:
-          CPUUV_MV: ${{ github.event.inputs.cpuuv }}
-        run: |
-          set -euo pipefail
-          F=arch/arm64/boot/dts/qcom/msm8953-regulator.dtsi
-          grep -q "qcom,cpr-open-loop-voltage-fuse-adjustment" "$F"
-          cat > "$RUNNER_TEMP/cpu-undervolt.py" <<'PYEOF'
-          import re, sys
-          # usage: cpu-undervolt.py <msm8953-regulator.dtsi> <mV>
-          path, mv = sys.argv[1], int(sys.argv[2])
-          if mv < 0 or mv > 80:
-              sys.exit("refusing: undervolt must be 0..80 mV")
-          delta = mv * 1000
-          s = open(path).read()
-          key = "qcom,cpr-open-loop-voltage-fuse-adjustment ="
-          i = s.index(key)
-          j = s.index(">;", i) + 2          # end of the property
-          block = s[i:j]
-          head, body = block[:len(key)], block[len(key):]
-          count = 0
-          def fix_group(m):
-              global count
-              inner = m.group(1)
-              def fix_num(n):
-                  global count
-                  t = n.group(0)
-                  v = int(t.strip("()"))
-                  count += 1
-                  nv = v - delta
-                  return f"({nv})" if nv < 0 else str(nv)
-              return "<" + re.sub(r"\(-?\d+\)|-?\d+", fix_num, inner) + ">"
-          # keep /* comments */ untouched
-          parts = re.split(r"(/\*.*?\*/)", body, flags=re.S)
-          parts = [p if p.startswith("/*") else re.sub(r"<([^<>]*)>", fix_group, p) for p in parts]
-          new_block = head + "".join(parts)
-          open(path, "w").write(s[:i] + new_block + s[j:])
-          print(f"open-loop adjustment: {count} values lowered by {mv} mV")
-          PYEOF
-          python3 "$RUNNER_TEMP/cpu-undervolt.py" "$F" "$CPUUV_MV"
-
-      - name: "CMA 32 MiB"
-        if: ${{ github.event.inputs.cma32 == 'true' }}
-        working-directory: ${{ env.KERNELNAME }}
-        run: |
-          set -euo pipefail
-          F=arch/arm64/boot/dts/qcom/msm8953.dtsi
-          grep -q 'size = <0 0x1400000>;' "$F"
-          sed -i 's/size = <0 0x1400000>;/size = <0 0x2000000>;/' "$F"
-          grep -q 'size = <0 0x2000000>;' "$F"
-
-      - name: "rootwait poll 5 ms"
-        if: ${{ github.event.inputs.rootwait5 == 'true' }}
-        working-directory: ${{ env.KERNELNAME }}
-        run: |
-          set -euo pipefail
-          sed -i '/(ROOT_DEV = name_to_dev_t(saved_root_name)) == 0)/{n;s/msleep(100);/msleep(5);/}' init/do_mounts.c
-          grep -q 'msleep(5);' init/do_mounts.c
-
-      - name: "PRLMK (replaces LMK)"
-        if: ${{ github.event.inputs.prlmk == 'true' }}
-        working-directory: ${{ env.KERNELNAME }}
-        run: |
-          set -euo pipefail
-          git apply --whitespace=nowarn --verbose "$GITHUB_WORKSPACE/ci/patches/prlmk-4.9.patch"
-          test -f mm/prlmk.c
-          F="arch/arm64/configs/${DEFCONFIG}"
-          sed -i -E '/^(# )?CONFIG_(PSI|BALANCE_ANON_FILE_RECLAIM|PROCESS_RECLAIM|ANDROID_LOW_MEMORY_KILLER|PRLMK)[= ]/d' "$F"
-          {
-            echo "# CONFIG_PSI is not set"
-            echo "# CONFIG_BALANCE_ANON_FILE_RECLAIM is not set"
-            echo "# CONFIG_PROCESS_RECLAIM is not set"
-            echo "# CONFIG_ANDROID_LOW_MEMORY_KILLER is not set"
-            echo "CONFIG_PRLMK=y"
-          } >> "$F"
 
       - name: "Remove hardcoded Neophyte@Eternyx"
         working-directory: ${{ env.KERNELNAME }}
@@ -370,13 +264,33 @@ jobs:
       - name: "Integrate NoMount (built-in)"
         if: ${{ github.event.inputs.nomount == 'true' }}
         working-directory: ${{ env.KERNELNAME }}
+        env:
+          NOMOUNT_COMMIT: 5cec58b8e7c4818b0e32ae6d40b3eb4027d45994
         run: |
           set -euo pipefail
-          curl -fLSs https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh -o "$RUNNER_TEMP/nomount-setup.sh"
-          bash "$RUNNER_TEMP/nomount-setup.sh"
+          curl -fLSs https://raw.githubusercontent.com/maxsteeel/nomount/5cec58b8e7c4818b0e32ae6d40b3eb4027d45994/kernel/setup.sh -o "$RUNNER_TEMP/nomount-setup.sh"
+          bash "$RUNNER_TEMP/nomount-setup.sh" "$NOMOUNT_COMMIT"
+          test "$(git -C NoMount rev-parse HEAD)" = "$NOMOUNT_COMMIT" || { echo "::error::wrong NoMount commit"; exit 1; }
+          # 4.9 has no file_write_and_wait_range(); use the older equivalent
+          sed -i 's/return file_write_and_wait_range(file, start, end);/return filemap_write_and_wait_range(file->f_mapping, start, end);/' fs/nomount/nomount.c
+          grep -q 'filemap_write_and_wait_range(file->f_mapping, start, end)' fs/nomount/nomount.c
           F="arch/arm64/configs/${DEFCONFIG}"
           sed -i '/^CONFIG_NOMOUNT=/d' "$F"
           echo 'CONFIG_NOMOUNT=y' >> "$F"
+
+      - name: "Fix memory killer config (PRLMK)"
+        working-directory: ${{ env.KERNELNAME }}
+        run: |
+          set -euo pipefail
+          F="arch/arm64/configs/${DEFCONFIG}"
+          # repo defconfig uses CONFIG_ANDROID_PR_KILL which does not exist -> no memory killer at all
+          sed -i -E '/^(# )?CONFIG_(PSI|PROCESS_RECLAIM|ANDROID_LOW_MEMORY_KILLER|ANDROID_PR_KILL|PRLMK)[= ]/d' "$F"
+          {
+            echo "# CONFIG_PSI is not set"
+            echo "# CONFIG_PROCESS_RECLAIM is not set"
+            echo "# CONFIG_ANDROID_LOW_MEMORY_KILLER is not set"
+            echo "CONFIG_PRLMK=y"
+          } >> "$F"
 
       - name: "Make defconfig"
         working-directory: ${{ env.KERNELNAME }}
@@ -389,11 +303,9 @@ jobs:
 
           echo "== verify KSU in generated .config =="
           grep -E '^CONFIG_KSU=y' "$OUT_DIR/.config"
+          grep -E '^CONFIG_PRLMK=y' "$OUT_DIR/.config"
           grep -E '^CONFIG_KSU_TAMPER_SYSCALL_TABLE=y' "$OUT_DIR/.config"
           grep -E '^CONFIG_KSU_SUSFS=y' "$OUT_DIR/.config"
-          if [ "${{ github.event.inputs.prlmk }}" = "true" ]; then
-            grep -E '^CONFIG_PRLMK=y' "$OUT_DIR/.config"
-          fi
           if [ "${{ github.event.inputs.nomount }}" = "true" ]; then
             grep -E '^CONFIG_NOMOUNT=y' "$OUT_DIR/.config" || echo "::warning::CONFIG_NOMOUNT not set in .config"
           fi
