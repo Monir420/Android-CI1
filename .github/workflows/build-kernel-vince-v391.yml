@@ -1,4 +1,4 @@
-name: "Build Kernel Boot Header v3c"
+name: "Build Kernel Boot Header v391"
 
 env:
   CONFIGURATION: "repos.json"
@@ -316,8 +316,25 @@ jobs:
         env:
           args: ${{ steps.generate-args.outputs.args }}
         run: |
+          set -o pipefail
           echo "PATH Variable: $PATH"
-          make ${{ env.args }}
+          make ${{ env.args }} 2>&1 | tee "${{ env.WORKSPACE }}/build.log"
+
+      - name: "Collect build log"
+        if: ${{ always() }}
+        run: |
+          mkdir -p "${{ env.WORKSPACE }}/buildlog"
+          cp -f "${{ env.WORKSPACE }}/build.log" "${{ env.WORKSPACE }}/buildlog/" 2>/dev/null || true
+          cp -f "${{ env.OUT_DIR }}/.config" "${{ env.WORKSPACE }}/buildlog/dot-config.txt" 2>/dev/null || true
+          grep -nE "error:|Error [0-9]|undefined reference" "${{ env.WORKSPACE }}/build.log" > "${{ env.WORKSPACE }}/buildlog/errors-only.txt" 2>/dev/null || true
+
+      - name: "Upload build log => (${{ env.builddate }})"
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: "build-log_${{ env.DEVICENAME }}-${{ env.KERNELNAME }}_${{ env.builddate }}"
+          path: buildlog/*
+          if-no-files-found: ignore
 
       - name: "Pack AnyKernel3.zip"
         if: ${{ env.useAnykernel == 'true' }}
