@@ -26,11 +26,11 @@ on:
       kernelrepo:
           description: 'Kernel source link'
           required: true
-          default: 'https://github.com/Monir420/msm-4.19'
+          default: 'https://github.com/imren0x/msm-4.19'
       kernelbranch:
           description: 'Kernel source branch'
           required: true
-          default: 'mi8953/cip137'
+          default: 'mi8953/cip136'
       anykernelrepo:
           description: 'Anykernel source link'
           required: true
@@ -38,7 +38,7 @@ on:
       anykernelbranch:
           description: 'Anykernel source branch'
           required: true
-          default: 'master'
+          default: 'main'
       nomount:
           description: 'NoMount add korbo? (true/false)'
           required: true
@@ -269,8 +269,10 @@ jobs:
         working-directory: ${{ env.KERNELNAME }}
         run: |
           set -euo pipefail
-          curl -fLSs https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh -o "$RUNNER_TEMP/nomount-setup.sh"
-          bash "$RUNNER_TEMP/nomount-setup.sh"
+          NOMOUNT_COMMIT=bf88c76e1e217263ec26876de519c8813376cd2d
+          curl -fLSs "https://raw.githubusercontent.com/maxsteeel/nomount/${NOMOUNT_COMMIT}/kernel/setup.sh" -o "$RUNNER_TEMP/nomount-setup.sh"
+          bash "$RUNNER_TEMP/nomount-setup.sh" "$NOMOUNT_COMMIT"
+          test "$(git -C NoMount rev-parse HEAD)" = "$NOMOUNT_COMMIT" || { echo "::error::wrong NoMount commit"; exit 1; }
           F="arch/arm64/configs/${EXTRACONFIG}"
           sed -i '/^CONFIG_NOMOUNT=/d' "$F"
           echo 'CONFIG_NOMOUNT=y' >> "$F"
@@ -299,8 +301,25 @@ jobs:
         env:
           args: ${{ steps.generate-args.outputs.args }}
         run: |
+          set -o pipefail
           echo "PATH Variable: $PATH"
-          make ${{ env.args }}
+          make ${{ env.args }} 2>&1 | tee "${{ env.WORKSPACE }}/build.log"
+
+      - name: "Collect build log"
+        if: ${{ always() }}
+        run: |
+          mkdir -p "${{ env.WORKSPACE }}/buildlog"
+          cp -f "${{ env.WORKSPACE }}/build.log" "${{ env.WORKSPACE }}/buildlog/" 2>/dev/null || true
+          cp -f "${{ env.OUT_DIR }}/.config" "${{ env.WORKSPACE }}/buildlog/dot-config.txt" 2>/dev/null || true
+          grep -nE "error:|Error [0-9]|undefined reference" "${{ env.WORKSPACE }}/build.log" > "${{ env.WORKSPACE }}/buildlog/errors-only.txt" 2>/dev/null || true
+
+      - name: "Upload build log => (${{ env.builddate }})"
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: "build-log_${{ env.DEVICENAME }}-${{ env.KERNELNAME }}_${{ env.builddate }}"
+          path: buildlog/*
+          if-no-files-found: ignore
 
       - name: "Pack AnyKernel3.zip"
         if: ${{ env.useAnykernel == 'true' }}
