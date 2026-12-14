@@ -34,7 +34,7 @@ on:
       anykernelbranch:
           description: 'Anykernel source branch'
           required: true
-          default: 'master'
+          default: 'main'
       nomount:
           description: 'NoMount add korbo? (true/false)'
           required: true
@@ -265,10 +265,10 @@ jobs:
         if: ${{ github.event.inputs.nomount == 'true' }}
         working-directory: ${{ env.KERNELNAME }}
         env:
-          NOMOUNT_COMMIT: 5cec58b8e7c4818b0e32ae6d40b3eb4027d45994
+          NOMOUNT_COMMIT: bf88c76e1e217263ec26876de519c8813376cd2d
         run: |
           set -euo pipefail
-          curl -fLSs https://raw.githubusercontent.com/maxsteeel/nomount/5cec58b8e7c4818b0e32ae6d40b3eb4027d45994/kernel/setup.sh -o "$RUNNER_TEMP/nomount-setup.sh"
+          curl -fLSs https://raw.githubusercontent.com/maxsteeel/nomount/bf88c76e1e217263ec26876de519c8813376cd2d/kernel/setup.sh -o "$RUNNER_TEMP/nomount-setup.sh"
           bash "$RUNNER_TEMP/nomount-setup.sh" "$NOMOUNT_COMMIT"
           test "$(git -C NoMount rev-parse HEAD)" = "$NOMOUNT_COMMIT" || { echo "::error::wrong NoMount commit"; exit 1; }
           # 4.9 has no file_write_and_wait_range(); use the older equivalent
