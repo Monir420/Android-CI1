@@ -223,7 +223,7 @@ jobs:
             args="$args $key=$value"
           done < <(jq -r '.externalCommand | to_entries[] | "\(.key)=\(.value)"' <<< "$params")
 
-          # kernel version string will show (Monirbd@Telegram)
+          # kernel version string will show (MMonir@BD)
           args="$args KBUILD_BUILD_USER=MMonir KBUILD_BUILD_HOST=BD"
 
           echo "$args"
@@ -269,7 +269,7 @@ jobs:
         working-directory: ${{ env.KERNELNAME }}
         run: |
           set -euo pipefail
-          NOMOUNT_COMMIT=bf88c76e1e217263ec26876de519c8813376cd2d
+          NOMOUNT_COMMIT=6849f00a342b80338fb4398765f75f014dbcd557
           curl -fLSs "https://raw.githubusercontent.com/maxsteeel/nomount/${NOMOUNT_COMMIT}/kernel/setup.sh" -o "$RUNNER_TEMP/nomount-setup.sh"
           bash "$RUNNER_TEMP/nomount-setup.sh" "$NOMOUNT_COMMIT"
           test "$(git -C NoMount rev-parse HEAD)" = "$NOMOUNT_COMMIT" || { echo "::error::wrong NoMount commit"; exit 1; }
