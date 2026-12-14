@@ -224,7 +224,7 @@ jobs:
           done < <(jq -r '.externalCommand | to_entries[] | "\(.key)=\(.value)"' <<< "$params")
 
           # kernel version string will show (Monirbd@Telegram)
-          args="$args KBUILD_BUILD_USER=Monirbd KBUILD_BUILD_HOST=Telegram"
+          args="$args KBUILD_BUILD_USER=MMonir KBUILD_BUILD_HOST=BD"
 
           echo "$args"
           echo "ARCH=$ARCH" >> $GITHUB_OUTPUT
