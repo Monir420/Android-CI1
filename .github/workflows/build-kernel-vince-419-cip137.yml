@@ -242,6 +242,52 @@ jobs:
           echo "ARCH=$ARCH" >> $GITHUB_OUTPUT
           echo "args=$args" >> $GITHUB_OUTPUT
 
+      # 4.9-er moto: wlan_mac.bin theke MAC sobar sheshe apply hobe (MAC spoof fix)
+      - name: "Apply MAC spoof fix (prima wlan_mac.bin override)"
+        working-directory: ${{ env.KERNELNAME }}
+        run: |
+          set -euo pipefail
+          base64 -d <<'PATCH_B64' | gunzip > "$RUNNER_TEMP/mac-fix.patch"
+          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
+          PATCH_B64
+          git apply --verbose "$RUNNER_TEMP/mac-fix.patch"
+          grep -q 'hdd_update_mac_config(pHddCtx)' drivers/staging/prima/CORE/HDD/src/wlan_hdd_main.c
+
       - name: "Enable in-tree KernelSU + SUSFS (already in this source)"
         working-directory: ${{ env.KERNELNAME }}
         run: |
