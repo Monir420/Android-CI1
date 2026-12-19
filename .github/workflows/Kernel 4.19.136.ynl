@@ -1,4 +1,4 @@
-name: "Build Kernel 4.19.136 Vince"
+name: "Build Kernel 4.19.136 Vince Test"
 
 env:
   CONFIGURATION: "repos.json"
